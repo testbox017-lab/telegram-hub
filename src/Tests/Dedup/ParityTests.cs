@@ -1,0 +1,103 @@
+using System.Text.Json;
+using Hub;
+using Hub.Dedup;
+
+namespace Hub.Tests.Dedup;
+
+/// <summary>Те же данные — те же ответы, что у версии на Python (fixtures/python.json, его пишет make_fixtures.py).</summary>
+public sealed class ParityTests
+{
+    private static readonly JsonElement Data = JsonDocument.Parse(File.ReadAllText("fixtures/python.json")).RootElement;
+    private static readonly Settings Cfg = new();
+
+    private static Entry Read(JsonElement e)
+    {
+        var full = e.GetArrayLength() > 6;
+        return new(Kinds.Parse(e[0].GetString()!)!.Value, e[1].GetInt64(), e[2].GetInt64(), e[3].GetInt32(), e[4].GetString()!, e[5].GetDateTime().ToUniversalTime(),
+            full ? e[6].GetInt32() : null, full ? e[7].GetInt32() : 0, full && e[8].ValueKind == JsonValueKind.Number ? e[8].GetUInt64() : null,
+            full ? e[9].GetString()! : "", e.GetArrayLength() > 10 ? e[10].GetInt64() : null);
+    }
+
+    private static Dictionary<int, Entry> Files(JsonElement e) => e.EnumerateObject().ToDictionary(p => int.Parse(p.Name), p => Read(p.Value));
+    private static List<int> Ints(JsonElement e) => [.. e.EnumerateArray().Select(x => x.GetInt32())];
+    private static string Show(IEnumerable<IEnumerable<int>> groups) => string.Join(" | ", groups.Select(g => string.Join(",", g)).Order(StringComparer.Ordinal));
+    private static List<string> Rows(JsonElement e) => [.. e.EnumerateArray().Select(r => $"{r[0]} {r[1]} {r[2]}")];
+    private static List<string> Rows(IEnumerable<Planned> p) => [.. p.OrderBy(x => x.Dup).Select(x => $"{x.Dup} {x.Orig} {x.Why}")];
+
+    [Fact]
+    public void Links() => Assert.All(Data.GetProperty("urls").EnumerateArray(), u => Assert.Equal(u[1].GetString(), MessageInfo.NormUrl(u[0].GetString()!)));
+
+    [Fact]
+    public void TextKeys()
+    {
+        Assert.All(Data.GetProperty("keys").EnumerateArray(), k => Assert.Equal(k[1].GetInt64(), MessageInfo.KeyId(k[0].GetString()!)));
+        Assert.All(Data.GetProperty("captions").EnumerateArray(), k => Assert.Equal(k[1].GetString(), MessageInfo.CaptionHash(k[0].GetString())));
+    }
+
+    /// <summary>Отпечатки уже лежат в базе от версии на Python: новые должны с ними сравниваться. JPEG распаковывает другая библиотека,
+    /// яркость расходится на единицу, поэтому изредка отличается один бит из 64.</summary>
+    [Fact]
+    public void Pictures()
+    {
+        var far = File.ReadAllLines("fixtures/stripped.txt").Select(l => l.Split(' '))
+            .Select(p => Preview.Distance(Preview.Hash(Preview.ToJpeg(Convert.FromBase64String(p[0])))!.Value, ulong.Parse(p[1]))).ToList();
+        Assert.True(far.Max() <= 1 && far.Average() < 0.2, string.Join(" ", far));
+        // Плоские рисунки: соседние клетки почти равны, это худший случай
+        foreach (var p in Data.GetProperty("pictures").EnumerateArray())
+        {
+            var mine = Preview.Hash(p[0].GetBytesFromBase64());
+            if (p[1].ValueKind == JsonValueKind.Null) Assert.Null(mine);
+            else Assert.InRange(Preview.Distance(mine!.Value, p[1].GetUInt64()), 0, 2);
+        }
+    }
+
+    [Theory, InlineData(0), InlineData(1), InlineData(2), InlineData(3), InlineData(4)]
+    public void Decisions(int n)
+    {
+        var c = Data.GetProperty("cases")[n];
+        var (files, source) = (Files(c.GetProperty("files")), Files(c.GetProperty("source")));
+        var kinds = c.GetProperty("kinds").EnumerateArray().Select(k => Kinds.Parse(k.GetString()!)!.Value).ToHashSet();
+        var (loose, caps, keep) = (c.GetProperty("loose").GetBoolean(), c.GetProperty("caps").GetBoolean(), Enum.Parse<Keep>(c.GetProperty("keep").GetString()!, true));
+        var groups = Match.Groups(files, kinds, loose, Cfg);
+        Assert.Equal(Show(c.GetProperty("groups").EnumerateArray().Select(Ints)), Show(groups));
+        var plan = Match.Plan(groups, files, keep, caps);
+        Assert.Equal(Rows(c.GetProperty("plan")), Rows(plan));
+        Assert.Equal(Ints(c.GetProperty("fill")), Match.PhotosToFill(files, kinds, loose));
+        Assert.Equal(Ints(c.GetProperty("albums")), Match.AlbumsToFill(plan.Select(p => p.Dup), files));
+        var cross = Match.Cross(source, files, kinds, loose, Cfg);
+        Assert.Equal(Show(c.GetProperty("cross").EnumerateObject().Select(p => Ints(p.Value).Prepend(int.Parse(p.Name)))), Show(cross.Select(p => p.Value.Prepend(p.Key))));
+        Assert.Equal(Rows(c.GetProperty("planCross")), Rows(Match.PlanCross(cross.ToDictionary(p => p.Key, p => p.Value[0]), source, files, caps)));
+        Assert.All(c.GetProperty("pairs").EnumerateArray(), p => Assert.Equal(p[2].GetBoolean(), Match.Same(files[p[0].GetInt32()], files[p[1].GetInt32()], Cfg)));
+    }
+
+    [Fact]
+    public void SimilarPhotos() => Assert.All(Data.GetProperty("similar").EnumerateArray(), s =>
+        Assert.Equal(Show(s.GetProperty("groups").EnumerateArray().Select(Ints)),
+            Show(Match.Similar([.. s.GetProperty("items").EnumerateArray().Select(i => (i[0].GetInt32(), i[1].GetInt32(), i[2].GetUInt64()))], s.GetProperty("dist").GetInt32()))));
+
+    [Fact]
+    public void FastReading() => Assert.All(Data.GetProperty("fetch").EnumerateArray(), f =>
+    {
+        var (history, rest) = Engine.PlanFetch(Ints(f.GetProperty("ids")), [.. Ints(f.GetProperty("all"))], f.GetProperty("factor").GetDouble());
+        Assert.Equal(Show(f.GetProperty("history").EnumerateArray().Select(Ints)), Show(history));
+        Assert.Equal(Ints(f.GetProperty("rest")), rest);
+    });
+
+    /// <summary>База той версии читается как есть, а записанная здесь не теряет ни одного поля.</summary>
+    [Fact]
+    public void Database()
+    {
+        var dir = Directory.CreateTempSubdirectory("db").FullName;
+        File.Copy("fixtures/scan_python.db", Path.Combine(dir, "scan_-1001.db"));
+        var store = new Store(dir, 72);
+        var expected = Files(Data.GetProperty("cases")[1].GetProperty("files"));
+        var cache = store.Load(-1001);
+        Assert.Equal((400, 600, 0), (cache.LastId, cache.Messages, cache.TextSince));
+        Assert.Equal(expected.OrderBy(e => e.Key), cache.Files.OrderBy(e => e.Key));
+        Assert.Equal([1, 2, 3], store.CheckedRecently(-1001).Order());
+        cache.Reset = true;
+        store.Save(-1001, cache);
+        Assert.Equal(expected.OrderBy(e => e.Key), store.Load(-1001).Files.OrderBy(e => e.Key));
+        Directory.Delete(dir, true);
+    }
+}

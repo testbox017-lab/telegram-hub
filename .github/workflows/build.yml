@@ -1,0 +1,98 @@
+name: Сборка
+
+on:
+  push:
+    branches-ignore: [updates]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - name: Тесты
+        run: dotnet test src/Tests -c Release
+
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - name: Сборка .exe
+        run: dotnet publish src/App -c Release -p:PublishSingleFile=true -p:DebugType=none -o out
+      - name: Самопроверка .exe
+        run: |
+          $p = Start-Process out/TelegramHub.exe -ArgumentList '--selftest', "$PWD/selftest.txt" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Самопроверка не закончилась' }
+          Get-Content selftest.txt
+          Get-ChildItem out
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: TelegramHub, path: out/TelegramHub.exe }
+
+  update:   # прежняя версия находит новую, ставит её на своё место и открывается снова
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - name: Обновление на настоящих .exe
+        run: |
+          dotnet publish src/App -c Release -p:PublishSingleFile=true -p:DebugType=none -o app
+          dotnet publish src/App -c Release -p:PublishSingleFile=true -p:DebugType=none -p:Version=99.0.0 -o feed
+          Move-Item feed/TelegramHub.exe feed/TelegramHub-99.0.0.exe
+          $sha = (Get-FileHash feed/TelegramHub-99.0.0.exe -Algorithm SHA256).Hash
+          @{ version = '99.0.0'; file = 'TelegramHub-99.0.0.exe'; sha256 = $sha } | ConvertTo-Json | Set-Content feed/update.json
+          $web = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', "$PWD/feed" -PassThru
+          # Выдуманные ключи: без них программа спросила бы их в окне и ждала ответа
+          $key = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('0' * 32), $null, 'CurrentUser'))
+          # Наблюдение с входа в Windows: программа остаётся в трее
+          @{ ApiId = 1; ApiHashProtected = $key; Dedup = @{ WatchAtLogon = $true } } | ConvertTo-Json | Set-Content app/settings.json
+          $env:HUB_UPDATE_SOURCE = 'http://127.0.0.1:8123/'
+          Start-Process app/TelegramHub.exe -ArgumentList '--logon'
+          $done = $false
+          foreach ($i in 1..60) {
+            Start-Sleep 2
+            if ((Get-Item app/TelegramHub.exe -ErrorAction Ignore).VersionInfo.FileVersion -like '99.*' -and (Get-Content app/telegram.log -Raw) -match 'обновлена до версии 99.0.0' -and -not (Test-Path app/TelegramHub.new.exe)) { $done = $true; break }
+          }
+          Get-Content app/telegram.log
+          Get-ChildItem app
+          $run = @(Get-Process TelegramHub* -ErrorAction Ignore)
+          "Запущено копий: $($run.Count)"
+          $run | Stop-Process -Force
+          Stop-Process $web
+          if (-not $done -or $run.Count -ne 1 -or -not (Test-Path app/TelegramHub.old.exe)) { throw 'Обновление не прошло' }
+
+  shots:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - name: Снимки окон
+        run: |
+          dotnet build src/Shots -c Release -o shots-bin
+          $p = Start-Process shots-bin/Shots.exe -ArgumentList "$PWD/shots" -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw 'Снимки не закончились' }
+          if (Test-Path shots/error.txt) { Get-Content shots/error.txt; exit 1 }
+      - name: Планировщик принимает задачу
+        run: |
+          foreach ($f in 'task.xml', 'task-hourly.xml') {
+            schtasks /Create /F /TN "Проверка" /XML "shots/$f"
+            if ($LASTEXITCODE) { exit 1 }
+            schtasks /Query /TN "Проверка" /V /FO LIST
+            schtasks /Delete /F /TN "Проверка"
+          }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: shots, path: shots }

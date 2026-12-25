@@ -1,0 +1,16 @@
+# Рядом с программой лежат вход в Telegram, настройки и списки сообщений.
+# Поэтому в Git попадает только перечисленное здесь, а не всё подряд.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/src/
+!/README.md
+!/CLAUDE.md
+bin/
+obj/
+*.session
+settings.json
+config.ini
+*.log
+__pycache__/

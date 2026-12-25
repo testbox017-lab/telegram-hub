@@ -1,0 +1,175 @@
+using TL;
+
+namespace Hub.Dedup;
+
+/// <summary>Итог проверки.</summary>
+public sealed class CheckResult
+{
+    public int Files, ToDelete, OwnCaption, InAlbum, KeptByUser;
+    public long Bytes;
+    public required string Report;
+    public List<string> Lines { get; } = [];
+    public string Text => string.Join('\n', Lines);
+}
+
+public sealed partial class Engine
+{
+    public string ReportPath(long chat) => File($"duplicates_report_{chat}.csv");
+    public string CrossPath(long chat) => File($"cross_{chat}.csv");
+
+    /// <summary>Отчёт мог быть открыт в Excel, тогда свежий лежит рядом в ИМЯ_new.csv: берём тот, что новее.</summary>
+    private static Table? LoadNewest(string path)
+    {
+        var other = path[..^4] + "_new.csv";
+        return Table.Load(System.IO.File.Exists(other) && System.IO.File.GetLastWriteTimeUtc(other) > System.IO.File.GetLastWriteTimeUtc(path) ? other : path);
+    }
+
+    public Table? Report(long chat) => LoadNewest(ReportPath(chat));
+
+    /// <summary>Ищет дубли и пишет отчёт. Ничего не удаляет.</summary>
+    public async Task<CheckResult> Check(Chat chat, bool full, CancellationToken ct) => (await CheckGroups(chat, full, ct)).Result;
+
+    private async Task<(CheckResult Result, Cache Cache, List<List<int>> Groups)> CheckGroups(Chat chat, bool full, CancellationToken ct)
+    {
+        using var _ = Awake();
+        var (kinds, store) = (Cfg.TypeSet, Store);
+        if (kinds.Count == 0) throw new StopException("Не выбран ни один тип сообщений");
+        Say($"Проверка{(full ? " заново" : "")}: «{chat.Title}». Сравнение {Cfg.CompareName}, оставляю {Cfg.KeepName}.");
+        ForgetPythonDeleted(chat.Id);
+        var (cache, fresh) = await Scan(chat, full, ct);
+        var (files, index, known) = (cache.Files, IndexOf(cache), new Dictionary<int, MessageBase?>());
+
+        // 1) Старым фото того же размера не хватает разрешения и превью: дочитываем один раз
+        if (Match.PhotosToFill(files, kinds, Cfg.Loose) is { Count: > 0 } photos)
+        {
+            Say($"Дочитываю разрешение и превью у старых фото: {photos.Count} (один раз, потом запомнится).");
+            await Fetch(chat, photos, known, index, ct);
+            Apply(files, photos, known);
+        }
+        List<List<int>> Groups() => Match.Groups(files, kinds, Cfg.Loose, Cfg);
+        var groups = Groups();
+        store.MarkChecked(chat.Id, [.. groups.Where(g => g.Count > 1).SelectMany(g => g).Where(fresh.Contains)]);
+
+        // 2) Альбомы: сначала сами дубли, потом соседи тех, что оказались в альбомах
+        for (var i = 0; i < 3 && Match.AlbumsToFill(groups.Where(g => g.Count > 1).SelectMany(g => g), files) is { Count: > 0 } fill; i++)
+        {
+            Say($"Узнаю, какие дубли входят в альбомы: {fill.Count} (один раз, потом запомнится).");
+            await Fetch(chat, fill, known, index, ct);
+            Apply(files, fill, known);
+            groups = Groups();
+        }
+        store.Save(chat.Id, cache);
+
+        var kept = LoadKept(chat.Id);
+        List<Planned> Plan()
+        {
+            var o = Match.Plan(groups, files, Cfg.Keep, Cfg.CaptionCheck);
+            foreach (var p in o) if (p.Why == "" && kept.Contains(p.Dup)) p.Why = Planned.KeptByUser;
+            return o;
+        }
+        var plan = Plan();
+
+        // 3) Перечитываем то, что пойдёт под удаление, и оригиналы: их могли удалить вручную. Недавно проверенные пропускаем.
+        // Изменилось — решаем заново: у нового оригинала тоже нужна проверка
+        var recent = store.CheckedRecently(chat.Id);
+        for (var i = 0; i < 3; i++)
+        {
+            var need = plan.Where(p => p.Why == "").SelectMany(p => (int[])[p.Dup, p.Orig]).Distinct()
+                .Where(id => !fresh.Contains(id) && !known.ContainsKey(id) && !recent.Contains(id)).Order().ToList();
+            if (need.Count == 0) break;
+            Say($"Проверяю, на месте ли дубли и их оригиналы: {need.Count}.");
+            await Fetch(chat, need, known, index, ct);
+            var gone = Apply(files, need, known);
+            if (gone > 0) Say($"  уже удалены или изменились: {gone}.");
+            store.MarkChecked(chat.Id, [.. need.Where(files.ContainsKey)]);
+            store.Save(chat.Id, cache);
+            groups = Groups();
+            plan = Plan();
+        }
+
+        var table = new Table(ReportPath(chat.Id), "Тип", "ID дубля", "Дата", "Размер, МБ", "Длительность, с", "ID оригинала",
+            "Ссылка на оригинал", "Ссылка на дубль", "Имя файла", "Подпись", "Удалить");
+        foreach (var p in plan.OrderBy(p => p.Dup)) table.Rows.Add(Row(p, files[p.Dup], chat, chat));
+        table.Save(Say);
+
+        var r = new CheckResult
+        {
+            Report = table.Path, Files = groups.Sum(g => g.Count),
+            ToDelete = plan.Count(p => p.Why == ""), Bytes = plan.Where(p => p.Why == "").Sum(p => files[p.Dup].Size),
+            OwnCaption = plan.Count(p => p.Why == Planned.OwnCaption), KeptByUser = plan.Count(p => p.Why == Planned.KeptByUser),
+        };
+        r.InAlbum = plan.Count(p => p.Why != "") - r.OwnCaption - r.KeptByUser;
+        var total = groups.GroupBy(g => files[g[0]].Kind).ToDictionary(g => g.Key, g => g.Sum(x => x.Count));
+        var dups = plan.GroupBy(p => files[p.Dup].Kind).ToDictionary(g => g.Key, g => g.Count());
+        r.Lines.Add($"Сообщений выбранных типов: {r.Files}.");
+        foreach (var k in Kinds.All.Where(dups.ContainsKey)) r.Lines.Add($"  {k.Title()}: {total[k]}, из них дублей {dups[k]}");
+        r.Lines.Add($"Дублей к удалению: {r.ToDelete} ({Fmt.Size(r.Bytes)}).");
+        if (r.OwnCaption > 0) r.Lines.Add($"Не отмечены: {r.OwnCaption} со своей подписью, чтобы не потерять текст.");
+        if (r.InAlbum > 0) r.Lines.Add($"Не отмечены: {r.InAlbum} из альбомов, которые повторились не целиком.");
+        if (r.KeptByUser > 0) r.Lines.Add($"Не отмечены: {r.KeptByUser}, которые вы раньше решили оставить.");
+        foreach (var l in r.Lines) Say(l);
+        if (Cfg.LookFirst) { Cfg.LookFirst = false; saveSettings(); }
+        return (r, cache, groups);
+    }
+
+    private static List<string> Row(Planned p, Entry e, Chat chat, Chat source) =>
+        [e.Kind.Title(), $"{p.Dup}", Table.Local(e.Date), Table.Mb(e.Size), $"{e.Dur}", $"{p.Orig}", source.Link(p.Orig), chat.Link(p.Dup), e.Name, p.Why, p.Why == "" ? Table.Yes : ""];
+
+    // ---------------------------------------------------------------- дубли из другой группы
+
+    /// <summary>Удаляет в chat то, что уже есть в source. Сама source не меняется. Перед удалением — отчёт и вопрос.</summary>
+    public async Task Cross(Chat chat, Chat source, Ask ask, CancellationToken ct)
+    {
+        if (chat.Id == source.Id) throw new StopException("Источник и группа совпадают. Для дублей внутри одной группы нажмите «Проверить»");
+        using var _ = Awake();
+        using var hold = HoldPython();
+        var (kinds, store) = (Cfg.TypeSet, Store);
+        Say($"Ищу в «{chat.Title}» то, что уже есть в «{source.Title}». Источник не меняется.");
+        var (a, freshA) = await Scan(source, false, ct);
+        var (b, freshB) = await Scan(chat, false, ct);
+        var (indexA, indexB) = (IndexOf(a), IndexOf(b));
+        var (knownA, knownB) = (new Dictionary<int, MessageBase?>(), new Dictionary<int, MessageBase?>());
+
+        // Удаляем только те копии, чей оригинал в источнике точно на месте
+        for (var i = 0; i < 4; i++)
+        {
+            var first = Match.Cross(b.Files, a.Files, kinds, Cfg.Loose, Cfg).Values.Select(v => v[0]).Distinct().Where(id => !freshA.Contains(id) && !knownA.ContainsKey(id)).ToList();
+            if (first.Count == 0) break;
+            Say($"Проверяю, на месте ли сообщения в источнике: {first.Count}.");
+            await Fetch(source, first, knownA, indexA, ct);
+            Apply(a.Files, first, knownA);
+        }
+        store.Save(source.Id, a);
+        var origOf = Match.Cross(b.Files, a.Files, kinds, Cfg.Loose, Cfg)
+            .Where(p => freshA.Contains(p.Value[0]) || knownA.GetValueOrDefault(p.Value[0]) != null).ToDictionary(p => p.Key, p => p.Value[0]);
+
+        bool StillSame(int dup, int orig) => b.Files.TryGetValue(dup, out var x) && a.Files.TryGetValue(orig, out var y)
+            && (Cfg.Loose ? Match.Same(x, y, Cfg) : x.Kind == y.Kind && x.Fid == y.Fid);
+        async Task Reread(List<int> ids)
+        {
+            await Fetch(chat, ids, knownB, indexB, ct);
+            Apply(b.Files, ids, knownB);
+            origOf = origOf.Where(p => StillSame(p.Key, p.Value)).ToDictionary();
+        }
+        await Reread([.. origOf.Keys.Where(id => !freshB.Contains(id))]);
+        for (var i = 0; i < 3 && Match.AlbumsToFill(origOf.Keys, b.Files).Where(id => !knownB.ContainsKey(id)).ToList() is { Count: > 0 } fill; i++) await Reread(fill);
+        store.Save(chat.Id, b);
+
+        var plan = Match.PlanCross(origOf, b.Files, a.Files, Cfg.CaptionCheck);
+        var table = new Table(CrossPath(chat.Id), "Тип", "ID дубля", "Дата", "Размер, МБ", "Длительность, с", "ID в источнике",
+            "Ссылка на источник", "Ссылка на дубль", "Имя файла", "Подпись", "Удалить");
+        foreach (var p in plan) table.Rows.Add(Row(p, b.Files[p.Dup], chat, source));
+        table.Save(Say);
+        var delete = plan.Where(p => p.Why == "").ToDictionary(p => p.Dup, p => p.Orig);
+        Say($"Найдено того, что уже есть в источнике: {plan.Count}, к удалению {delete.Count} ({Fmt.Size(delete.Keys.Sum(id => b.Files[id].Size))}).");
+        if (plan.Count > delete.Count) Say($"Не удаляю {plan.Count - delete.Count}: своя подпись или в источнике есть не весь альбом.");
+        if (delete.Count == 0) return;
+        await DeleteIds(chat, [.. delete.Keys.Order()], delete, source, knownB, b.Files.Count, ask, "из другой группы", done => MarkDone(table, "ID дубля", done), ct);
+    }
+
+    private void MarkDone(Table t, string idColumn, IReadOnlyCollection<int> ids)
+    {
+        foreach (var r in t.Rows) if (ids.Contains(t.Id(r, idColumn))) t.Set(r, "Удалить", Table.Done);
+        t.Save(Say);
+    }
+}

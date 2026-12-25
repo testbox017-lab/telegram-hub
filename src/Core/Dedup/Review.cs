@@ -1,0 +1,120 @@
+using TL;
+
+namespace Hub.Dedup;
+
+/// <summary>Сообщение в окне просмотра.</summary>
+public sealed class ReviewItem(int id, string link, string info, string note, bool locked, List<string> row)
+{
+    public int Id => id;
+    public string Link => link;
+    public string Info => info;
+    /// <summary>Почему программа сама его не отметила.</summary>
+    public string Note => note;
+    /// <summary>Оригинал: его удалить нельзя.</summary>
+    public bool Locked => locked;
+    public bool Delete { get; set; }
+    internal List<string> Row => row;
+    internal bool Auto { get; init; }
+}
+
+public sealed class ReviewGroup(string title, List<ReviewItem> items)
+{
+    public string Title => title;
+    public List<ReviewItem> Items => items;
+    /// <summary>Группу показывали на экране. Отметки программы у непоказанных похожих фото не считаются решением человека.</summary>
+    public bool Seen { get; set; }
+}
+
+/// <summary>Найденное с картинками: точные дубли по отчёту или похожие фото. Отметки сохраняются в тот же отчёт.</summary>
+public sealed class Review(Chat chat, bool similar, Table table, List<ReviewGroup> groups, int hidden)
+{
+    public Chat Chat => chat;
+    public bool Similar => similar;
+    public List<ReviewGroup> Groups => groups;
+    /// <summary>Сколько групп не поместилось.</summary>
+    public int Hidden => hidden;
+    internal Table Table => table;
+    /// <summary>Отметки программы считаются, только если их видел человек.</summary>
+    public int ToDelete => groups.Sum(g => g.Items.Count(i => i.Delete && (g.Seen || !i.Auto)));
+}
+
+public sealed partial class Engine
+{
+    /// <summary>Точные дубли последнего отчёта. null — отчёта нет.</summary>
+    public Review? ReviewReport(Chat chat)
+    {
+        if (Report(chat.Id) is not { } t || t.Col("ID дубля") < 0) return null;
+        var rows = t.Rows.Where(r => t.Id(r, "ID дубля") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
+        var all = rows.GroupBy(r => t.Id(r, "ID оригинала")).OrderBy(g => !g.Any(r => Table.IsYes(t.Get(r, "Удалить")))).ThenBy(g => g.Key).ToList();   // сначала те, где есть что удалять
+        var shown = Cfg.MaxGroups > 0 ? all.Take(Cfg.MaxGroups) : all;
+        var groups = shown.Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
+        [
+            new(g.Key, t.Get(g.First(), "Ссылка на оригинал"), "", "", true, []),
+            .. g.Select(r => new ReviewItem(t.Id(r, "ID дубля"), t.Get(r, "Ссылка на дубль"), Info(t, r), t.Get(r, "Подпись"), false, r) { Delete = Table.IsYes(t.Get(r, "Удалить")) }),
+        ])).ToList();
+        return new(chat, false, t, groups, all.Count - groups.Count);
+    }
+
+    /// <summary>Похожие фото. null — их ещё не искали.</summary>
+    public Review? ReviewSimilar(Chat chat)
+    {
+        if (LoadNewest(SimilarPath(chat.Id)) is not { } t || t.Col("ID сообщения") < 0) return null;
+        var rows = t.Rows.Where(r => t.Id(r, "ID сообщения") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
+        var groups = rows.GroupBy(r => t.Get(r, "Группа")).Where(g => g.Count() > 1).Select(g => new ReviewGroup($"Похожие фото, группа {g.Key}", [.. g.Select(r =>
+        {
+            var auto = t.Get(r, "Удалить").Trim() == Table.Auto;
+            return new ReviewItem(t.Id(r, "ID сообщения"), t.Get(r, "Ссылка"), Info(t, r), auto ? "отметила программа" : "", false, r) { Delete = auto || Table.IsYes(t.Get(r, "Удалить")), Auto = auto };
+        })])).ToList();
+        return new(chat, true, t, groups, 0);
+    }
+
+    private static string Info(Table t, List<string> r) => string.Join(", ", ((string[])[t.Get(r, "Дата"), t.Get(r, "Размер, МБ") is "" or "0,00" ? "" : t.Get(r, "Размер, МБ") + " МБ", t.Get(r, "Имя файла")]).Where(s => s != ""));
+
+    /// <summary>Записывает отметки. Снятые запоминаются, и следующие проверки их уже не отметят.</summary>
+    public void SaveReview(Review review)
+    {
+        var t = review.Table;
+        var id = review.Chat.Id;
+        if (review.Similar)
+        {
+            var seen = LoadIds(SeenName(id));
+            foreach (var g in review.Groups.Where(g => g.Seen))
+                foreach (var i in g.Items)
+                {
+                    t.Set(i.Row, "Удалить", i.Delete ? Table.Yes : "");
+                    if (i.Delete) seen.Remove(i.Id); else seen.Add(i.Id);
+                }
+            t.Save(Say);
+            SaveIds(SeenName(id), seen);
+            return;
+        }
+        var kept = LoadKept(id);
+        foreach (var i in review.Groups.SelectMany(g => g.Items).Where(i => !i.Locked))
+        {
+            var was = Table.IsYes(t.Get(i.Row, "Удалить"));
+            if (i.Delete) kept.Remove(i.Id);
+            else if (was) kept.Add(i.Id);
+            if (was != i.Delete) t.Set(i.Row, "Удалить", i.Delete ? Table.Yes : Table.No);
+        }
+        SaveKept(id, kept);   // сначала запрет, потом отчёт: при сбое между ними лишнее не удалится
+        t.Save(Say);
+    }
+
+    /// <summary>Картинки для окна просмотра. show вызывается по мере загрузки: сообщение и JPEG, либо null, если картинки нет.</summary>
+    public async Task Thumbs(Chat chat, IReadOnlyList<int> ids, Action<int, byte[]?, bool> show, CancellationToken ct)
+    {
+        foreach (var chunk in ids.Chunk(Page))
+        {
+            var got = (await Call(() => _tg.ById(chat.Peer, chunk), ct)).OfType<Message>().ToDictionary(m => m.id);
+            foreach (var i in chunk.Where(i => !got.ContainsKey(i))) show(i, null, true);
+            await Parallel.ForEachAsync(got.Values, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (m, _) =>
+            {
+                byte[]? bytes = null;
+                try { bytes = await Call(() => _tg.Thumb(m), ct); }
+                catch (RpcException e) when (!Errors.NeedsLogin(e)) { _log($"Картинка {m.id}: {e.Message}"); }
+                var small = m.media switch { MessageMediaPhoto { photo: Photo p } => p.sizes, MessageMediaDocument { document: Document d } => d.thumbs, _ => null };
+                show(m.id, bytes ?? (MessageInfo.Stripped(small) is { } s ? Preview.ToJpeg(s) : null), false);
+            });
+        }
+    }
+}

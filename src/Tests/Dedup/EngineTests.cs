@@ -1,0 +1,507 @@
+using Hub;
+using Hub.Dedup;
+using TL;
+using static Hub.Tests.Dedup.Make;
+
+namespace Hub.Tests.Dedup;
+
+public sealed class CheckTests : EngineTest
+{
+    private static string Report => $"duplicates_report_{Group.Id}.csv";
+
+    [Fact]
+    public async Task FindsAndDeletesOnlyDuplicates()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(11)), Msg(3, media: Video(10)), Msg(4, "короткий"), Msg(5, media: Video(10)), new MessageService { id = 6 });
+        var e = New();
+        var r = await e.Check(Group, false, None);
+        Assert.Equal((4, 2), (r.Files, r.ToDelete));
+        Assert.Empty(Tg.Deleted);
+        Assert.Equal(["да", "да"], Column(Report, "Удалить"));
+        Assert.Equal(2, await e.DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 4, 6], Ids(Group));
+        Assert.Single(Asked);
+        Assert.Equal(["удалено", "удалено"], Column(Report, "Удалить"));
+        Assert.Equal(["3", "5"], Column($"deleted_{Group.Id}.csv", "ID удалённого"));
+        Assert.Equal(0, await e.DeleteReport(Group, Ask, None));   // второй раз удалять нечего
+        Assert.Equal(0, (await e.Check(Group, false, None)).ToDelete);
+        Assert.Equal(0, Out.Awake);
+    }
+
+    [Fact]
+    public async Task NoAnswerNoDeletion()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        Answer = _ => false;
+        await New().Check(Group, false, None);
+        await New().DeleteReport(Group, Ask, None);
+        Assert.Empty(Tg.Deleted);
+    }
+
+    /// <summary>Главное правило: размер в байтах — не признак дубля у фото.</summary>
+    [Fact]
+    public async Task SameSizePhotosAreNotDuplicates()
+    {
+        Cfg.Loose = true;
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, media: Photo(2)), Msg(3, media: Photo(1)));
+        Assert.Equal(1, (await New().Check(Group, false, None)).ToDelete);
+        Assert.Equal(["3"], Column(Report, "ID дубля"));
+    }
+
+    [Fact]
+    public async Task OriginalGoneKeepsLastCopy()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        In(Group).RemoveAll(m => m.ID == 1);
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([2], Ids(Group));
+        Assert.Contains("последние копии", Out.All);
+        Assert.Equal(0, (await New().Check(Group, false, None)).ToDelete);
+    }
+
+    /// <summary>Файл в сообщении заменили после проверки: это уже не дубль.</summary>
+    [Fact]
+    public async Task EditedMessageIsNotDeleted()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        In(Group)[1] = Msg(2, media: Video(77, 555));
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.Contains("не тот же файл", Out.All);
+    }
+
+    [Fact]
+    public async Task ProtectedMessagesStay()
+    {
+        Cfg.ProtectAuthors = ["@author"];
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)).Pinned(), Msg(3, media: Video(10)).Replied(), Msg(4, media: Video(10)).By(42), Msg(5, media: Video(10)).By(43));
+        await New().Check(Group, false, None);
+        await New().DeleteReport(Group, Ask, None);
+        Assert.Equal([1, 2, 3, 4], Ids(Group));
+    }
+
+    [Fact]
+    public async Task UnknownAuthorStopsDeletion()
+    {
+        Cfg.ProtectAuthors = ["@nobody"];
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        await Assert.ThrowsAsync<StopException>(() => New().DeleteReport(Group, Ask, None));
+        Assert.Empty(Tg.Deleted);
+    }
+
+    [Fact]
+    public async Task CaptionsAndPartsOfAlbumsAreNotMarked()
+    {
+        Put(Group, Msg(1, media: Photo(1), album: 5), Msg(2, media: Photo(2), album: 5), Msg(3, media: Photo(1), album: 6), Msg(4, media: Photo(9), album: 6), Msg(5, "своё", Photo(2)),
+            Msg(6, media: Photo(1), album: 7), Msg(7, media: Photo(2), album: 7));
+        var r = await New().Check(Group, false, None);
+        Assert.Equal((2, 1, 1), (r.ToDelete, r.OwnCaption, r.InAlbum));
+        await New().DeleteReport(Group, Ask, None);
+        Assert.Equal([1, 2, 3, 4, 5], Ids(Group));
+    }
+
+    [Fact]
+    public async Task StopCrane()
+    {
+        Put(Group, Enumerable.Range(1, 300).Select(i => Msg(i, media: Video(i <= 150 ? 1 : i))));
+        await New().Check(Group, false, None);
+        Assert.Equal(0, await New().DeleteReport(Group, null, None));   // без вопросов
+        Assert.Contains("СТОП-КРАН", Out.All);
+        Answer = n => n == 1;                                           // второй вопрос — «нет»
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.True(Asked[1].Alarm);
+        Assert.Empty(Tg.Deleted);
+        Answer = _ => true;
+        Assert.Equal(149, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([100, 49], Tg.Deleted.Select(d => d.Length));
+        Assert.Null(Engine.StopCrane(2000, 100_000, Cfg));
+        Assert.NotNull(Engine.StopCrane(2001, 100_000, Cfg));
+    }
+
+    [Fact]
+    public async Task KeptByUserStaysAfterNewChecks()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)), Msg(3, media: Video(10)));
+        var e = New();
+        await e.Check(Group, false, None);
+        var review = e.ReviewReport(Group)!;
+        Assert.True(review.Groups[0].Items[0].Locked);
+        review.Groups[0].Items.Single(i => i.Id == 2).Delete = false;
+        e.SaveReview(review);
+        Assert.Equal(1, e.Pending(Group.Id).Count);
+        var r = await New().Check(Group, false, None);
+        Assert.Equal((1, 1), (r.ToDelete, r.KeptByUser));
+        await New().DeleteReport(Group, Ask, None);
+        Assert.Equal([1, 2], Ids(Group));
+    }
+
+    [Fact]
+    public async Task OldReportAsksFirst()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        File.SetLastWriteTimeUtc(PathOf(Report), DateTime.UtcNow.AddDays(-4));
+        Answer = _ => false;
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal(0, await New().DeleteReport(Group, null, None));
+        Assert.Empty(Tg.Deleted);
+    }
+
+    [Fact]
+    public async Task StopInTheMiddleOfReadingContinuesLater()
+    {
+        Put(Group, Enumerable.Range(1, 450).Select(i => Msg(i, media: Video(i))));
+        using var stop = new CancellationTokenSource();
+        Tg.OnHistory = n => { if (n == 4) stop.Cancel(); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => New().Check(Group, false, stop.Token));
+        var known = new Store(Dir, 72).Load(Group.Id);
+        Assert.InRange(known.LastId, 100, 300);
+        Tg.OnHistory = null;
+        Assert.Equal(450, (await New().Check(Group, false, None)).Files);
+    }
+
+    [Fact]
+    public async Task FloodAndNetworkAreWaitedOut()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        Tg.OnHistory = n => { if (n == 1) throw FakeTelegram.Error("FLOOD_WAIT_X", 420, 20); if (n == 2) throw new IOException("обрыв"); };
+        Assert.Equal(1, (await New().Check(Group, false, None)).ToDelete);
+        Assert.Equal(1, Tg.Reconnects);
+    }
+
+    [Fact]
+    public async Task ForeignMessagesWithoutRights()
+    {
+        Tg.Known[1] = Group with { CanDelete = false };
+        var mine = Msg(3, media: Video(10));
+        mine.flags |= Message.Flags.out_;
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)), mine);
+        await New().Check(Tg.Known[1], false, None);
+        await New().DeleteReport(Tg.Known[1], Ask, None);
+        Assert.Equal([1, 2], Ids(Group));
+    }
+
+    [Fact]
+    public async Task OtherGroupIsSourceOnly()
+    {
+        Put(Other, Msg(1, media: Video(10)), Msg(2, media: Video(11)));
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(12)), Msg(3, media: Video(11)));
+        await New().Cross(Group, Other, Ask, None);
+        Assert.Equal([2], Ids(Group));
+        Assert.Equal([1, 2], Ids(Other));
+        Assert.Equal($"https://t.me/c/2/1", Asked[0].Pairs[0].Keep);
+    }
+
+    [Fact]
+    public async Task OtherGroupLosesItsCopyMeanwhile()
+    {
+        Put(Other, Msg(1, media: Video(10)));
+        Put(Group, Msg(1, media: Video(10)));
+        await New().Check(Other, false, None);
+        In(Other).Clear();
+        await New().Cross(Group, Other, Ask, None);
+        Assert.Equal([1], Ids(Group));
+    }
+}
+
+public sealed class TrashTests : EngineTest
+{
+    private void TwoCopies()
+    {
+        Cfg.Trash = Trash.Id;
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)), Msg(3, media: Video(10)));
+    }
+
+    [Fact]
+    public async Task ForwardsFirstAndDeletesOnlyForwarded()
+    {
+        TwoCopies();
+        Tg.NoForward.Add(3);
+        await New().Check(Group, false, None);
+        Assert.Equal(1, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 3], Ids(Group));
+        Assert.Single(In(Trash));
+        Assert.Equal([$"{Trash.Id}"], Column($"deleted_{Group.Id}.csv", "Корзина"));
+    }
+
+    [Fact]
+    public async Task UnavailableTrashMeansNoDeletion()
+    {
+        TwoCopies();
+        await New().Check(Group, false, None);
+        Tg.Known.Remove(3);
+        await Assert.ThrowsAsync<StopException>(() => New().DeleteReport(Group, Ask, None));
+        Tg.Known[3] = Trash;
+        await Assert.ThrowsAsync<StopException>(() => New().DeleteReport(Group with { Protected = true }, Ask, None));
+        Assert.Empty(Tg.Deleted);
+    }
+
+    [Fact]
+    public async Task LostForwardAnswerDeletesNothing()
+    {
+        TwoCopies();
+        await New().Check(Group, false, None);
+        Tg.OnForward = _ => throw FakeTelegram.Error("RANDOM_ID_DUPLICATE", 500);
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.Empty(Tg.Deleted);
+    }
+
+    [Fact]
+    public async Task RestoresOnceAndDoesNotDeleteAgain()
+    {
+        TwoCopies();
+        await New().Check(Group, false, None);
+        await New().DeleteReport(Group, Ask, None);
+        await New().Restore(Group, "24ч", Ask, None);
+        Assert.Equal(3, Ids(Group).Length);
+        await New().Restore(Group, "24ч", Ask, None);
+        Assert.Equal(3, Ids(Group).Length);
+        var r = await New().Check(Group, false, None);
+        Assert.Equal((0, 2), (r.ToDelete, r.KeptByUser));
+    }
+
+    [Fact]
+    public void WhatToRestore()
+    {
+        Assert.Equal(24, Engine.ParseRestore("24ч")!.Value.Hours);
+        Assert.Equal(1.5, Engine.ParseRestore("1,5 часа")!.Value.Hours);
+        Assert.Equal([5, 7], Engine.ParseRestore("5, https://t.me/c/1/7")!.Value.Ids.Order());
+        Assert.Null(Engine.ParseRestore("вчера"));
+        Assert.Null(Engine.ParseRestore(""));
+    }
+
+    [Fact]
+    public async Task ConnectionLostAfterDeletionIsWrittenDown()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        using var stop = new CancellationTokenSource();
+        Tg.AfterDelete = _ => { stop.Cancel(); throw new IOException("обрыв"); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => New().DeleteReport(Group, Ask, stop.Token));
+        Assert.StartsWith("прервано", Column($"deleted_{Group.Id}.csv", "Как удалено").Single());
+        Assert.Empty(Stats.Deleted(Dir, Group.Id));
+    }
+}
+
+public sealed class SimilarTests : EngineTest
+{
+    private static MessageMedia Look(long id, byte seed)
+    {
+        // Крошечное превью: случайная, но верная картинка из общих данных
+        var m = (MessageMediaPhoto)Photo(id, 1000 + (int)id);
+        var p = (Photo)m.photo;
+        p.sizes = [.. p.sizes, new PhotoStrippedSize { type = "i", bytes = Pictures[seed] }];
+        return m;
+    }
+
+    // Сжатые превью 40×30 в виде, в котором их присылает Telegram (без заголовка JPEG)
+    private static readonly byte[][] Pictures = [.. File.ReadAllLines("fixtures/stripped.txt").Select(l => Convert.FromBase64String(l.Split(' ')[0]))];
+
+    [Fact]
+    public async Task OnlyMarkedByPersonAreDeleted()
+    {
+        Cfg.SimilarPremark = true;
+        Put(Group, Msg(1, media: Look(1, 0)), Msg(2, media: Look(2, 0)), Msg(3, media: Look(3, 1)), Msg(4, media: Look(4, 0)));
+        var e = New();
+        Assert.Equal(1, await e.FindSimilar(Group, None));
+        Assert.Equal(0, await e.DeleteSimilar(Group, Ask, None));   // отметила программа, человек не смотрел
+        var r = e.ReviewSimilar(Group)!;
+        Assert.Equal([1, 2, 4], r.Groups[0].Items.Select(i => i.Id));
+        e.SaveReview(r);
+        Assert.Equal(0, await e.DeleteSimilar(Group, Ask, None));   // группу не показывали
+        r = e.ReviewSimilar(Group)!;
+        r.Groups[0].Seen = true;
+        r.Groups[0].Items[1].Delete = false;
+        e.SaveReview(r);
+        Assert.Equal(1, await e.DeleteSimilar(Group, Ask, None));
+        Assert.Equal([1, 2, 3], Ids(Group));
+        Assert.Equal(0, await New().FindSimilar(Group, None));      // разобранное больше не показывается
+    }
+
+    [Fact]
+    public async Task OneAlwaysStays()
+    {
+        Put(Group, Msg(1, media: Look(1, 0)), Msg(2, media: Look(2, 0)));
+        var e = New();
+        await e.FindSimilar(Group, None);
+        var r = e.ReviewSimilar(Group)!;
+        r.Groups[0].Seen = true;
+        foreach (var i in r.Groups[0].Items) i.Delete = true;
+        e.SaveReview(r);
+        Assert.Equal(0, await e.DeleteSimilar(Group, Ask, None));
+        Assert.Empty(Tg.Deleted);
+    }
+}
+
+public sealed class WatchTests : EngineTest
+{
+    /// <summary>Наблюдение: на каждой паузе выполняется следующий шаг, после последнего — «Стоп».</summary>
+    private async Task Watch(bool delete, params Action[] steps)
+    {
+        Cfg.HistoryWait = 0;
+        using var stop = new CancellationTokenSource();
+        var (n, e) = (0, (Engine?)null);
+        OnPause = () => { if (!e!.Resting) return; if (n < steps.Length) steps[n++](); else stop.Cancel(); };
+        e = New();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => e.Watch(Group, delete, stop.Token));
+    }
+
+    [Fact]
+    public async Task DeletesNewKeepsOld()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await Watch(true, () => Put(Group, Msg(3, media: Video(10)), Msg(4, media: Video(11))), () => Put(Group, Msg(5, media: Video(11))));
+        Assert.Equal([1, 2, 4], Ids(Group));   // старый дубль 2 разбирает обычная проверка
+        Assert.Equal(["удалено", "удалено"], Column($"watch_{Group.Id}.csv", "Действие"));
+        Assert.Equal(5, new Store(Dir, 72).Load(Group.Id).LastId);
+    }
+
+    [Fact]
+    public async Task WithoutDeletionOnlyWrites()
+    {
+        Put(Group, Msg(1, media: Video(10)));
+        await Watch(false, () => Put(Group, Msg(2, media: Video(10))));
+        Assert.Equal([1, 2], Ids(Group));
+        Assert.Equal(["удалил бы"], Column($"watch_{Group.Id}.csv", "Действие"));
+    }
+
+    [Fact]
+    public async Task OriginalDeletedByHand()
+    {
+        Put(Group, Msg(1, media: Video(10)));
+        await Watch(true, () => { In(Group).Clear(); Put(Group, Msg(2, media: Video(10))); });
+        Assert.Equal([2], Ids(Group));
+    }
+
+    [Fact]
+    public async Task AlbumWaitsForItsEnd()
+    {
+        Put(Group, Msg(1, media: Photo(1), album: 5), Msg(2, media: Photo(2), album: 5));
+        await Watch(true, () => Put(Group, Msg(3, media: Photo(1), album: 6)), () => Put(Group, Msg(4, media: Photo(2), album: 6)), () => Put(Group, Msg(5, media: Photo(1), album: 7), Msg(6, media: Photo(9), album: 7)), () => { });
+        Assert.Equal([1, 2, 5, 6], Ids(Group));
+    }
+
+    [Fact]
+    public async Task TooManyDeletionsTurnItOff()
+    {
+        Cfg.MaxDelete = 2;
+        Put(Group, Msg(1, media: Video(10)));
+        await Watch(true, () => Put(Group, Msg(2, media: Video(10)), Msg(3, media: Video(10))), () => Put(Group, Msg(4, media: Video(10))));
+        Assert.Equal([1, 4], Ids(Group));
+        Assert.Contains("СТОП-КРАН", Out.All);
+    }
+
+    [Fact]
+    public async Task PhoneCommands()
+    {
+        var me = 0;
+        void Say(string text) => Tg.Of(InputPeer.Self).Add(Msg(++me, text));
+        string Code() => Tg.ToSelf.Select(t => System.Text.RegularExpressions.Regex.Match(t, @"удалить (\d{4})")).Last(m => m.Success).Groups[1].Value;
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        Say("удалить 1111");   // написано до запуска: не команда
+        await Watch(false, () => Say("статус"), () => Say("проверить"), () => Say("удалить 0000"), () => Say("удалить"), () => Say($"удалить {Code()}"), () => Say("сводка"));
+        Assert.Equal([1], Ids(Group));
+        Assert.Contains(Tg.ToSelf, t => t.Contains("Отчёта ещё нет"));
+        Assert.Contains(Tg.ToSelf, t => t.Contains("Код неверный"));
+        Assert.Contains(Tg.ToSelf, t => t.Contains("За 7 дней: удалено 1"));
+        Assert.All(Tg.ToSelf, t => Assert.StartsWith(Remote.Prefix, t));
+    }
+
+    [Fact]
+    public void Commands()
+    {
+        Assert.Equal(("delete", "1234"), Remote.Parse(" Удалить 1234 "));
+        Assert.All((string[])["удалить фото", "проверить завтра почту", "🤖 статус", "", "статус сейчас"], t => Assert.Null(Remote.Parse(t)));
+        var now = DateTime.UtcNow;
+        var r = new Remote(() => now);
+        var code = r.NewCode();
+        Assert.False(r.TakeCode("1"));
+        Assert.False(r.TakeCode(code));   // после ошибки нужен новый
+        code = r.NewCode();
+        now = now.AddMinutes(11);
+        Assert.False(r.TakeCode(code));
+        Assert.True(r.TakeCode(r.NewCode()));
+    }
+
+    [Fact]
+    public async Task Schedule()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Auto(Group, None);
+        Assert.Equal([1, 2], Ids(Group));   // по умолчанию только проверка
+        Cfg.AutoDelete = true;
+        await New().Auto(Group, None);
+        Assert.Equal([1], Ids(Group));
+        Assert.Contains("Дублей к удалению: 1", Tg.ToSelf[0]);
+        Assert.Contains("Удалено сообщений: 1", Tg.ToSelf[1]);
+    }
+}
+
+public sealed class PythonTests : EngineTest
+{
+    private string Old()
+    {
+        var d = Directory.CreateDirectory(PathOf("python")).FullName;
+        File.WriteAllText(Path.Combine(d, "tg_dedup.py"), "");
+        return d;
+    }
+
+    /// <summary>Две программы с разными правилами могли бы удалить обе копии.</summary>
+    [Fact]
+    public async Task NoDeletionWhilePythonWorks()
+    {
+        if (!OperatingSystem.IsWindows()) return;   // в Linux свой процесс блокировку не видит
+        Cfg.PythonFolder = Old();
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        using (FileLock.TryTake(Path.Combine(Cfg.PythonFolder, "dedup.lock")))
+            await Assert.ThrowsAsync<PythonBusyException>(() => New().DeleteReport(Group, Ask, None));
+        Assert.Empty(Tg.Deleted);
+        Assert.Equal(1, await New().DeleteReport(Group, Ask, None));
+    }
+
+    [Fact]
+    public async Task ItsDeletionsAreKnown()
+    {
+        Cfg.PythonFolder = Old();
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)), Msg(3, media: Video(10)));
+        await New().Check(Group, false, None);
+        Table.Append(Path.Combine(Cfg.PythonFolder, $"deleted_{Group.Id}.csv"), ["Время удаления", "ID удалённого", "Как удалено"], [["2026-12-24 13:00:00", "1", ""]], _ => { });
+        In(Group).RemoveAll(m => m.ID == 1);
+        Assert.Equal(1, (await New().Check(Group, false, None)).ToDelete);
+        await New().DeleteReport(Group, Ask, None);
+        Assert.Equal([2], Ids(Group));
+    }
+
+    [Fact]
+    public async Task ChatListIsLoadedOnce()
+    {
+        Assert.Equal(Group, await New().Open(Group.Id, None));
+        Tg.Known.Remove(2);
+        Assert.Equal(3, New().SavedChats!.Chats.Count);
+        Assert.Equal("группа", New().SavedChats!.ById(Group.Id)!.Kind);
+        Assert.Null(await New().Open(Other.Id, None));   // есть в списке, но больше не открывается
+    }
+
+    [Fact]
+    public void BrokenKeepListStopsWork()
+    {
+        File.WriteAllText(PathOf("dups_keep_5.json"), "[1,");
+        Assert.Throws<BrokenFileException>(() => New().LoadKept(5));
+    }
+
+    [Fact]
+    public void TableSurvivesExcel()
+    {
+        var path = PathOf("t.csv");
+        var t = new Table(path, "Имя", "Удалить") { Rows = { new() { "a;\"б\"\nв", "да" } } };
+        t.Save(_ => { });
+        Assert.Equal("a;\"б\"\nв", Table.Load(path)!.Rows[0][0]);
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        File.WriteAllText(path, "Имя,Удалить\r\nфайл,да\r\n", System.Text.Encoding.GetEncoding(1251));
+        Assert.Equal(["файл", "да"], Table.Load(path)!.Rows[0]);
+        Assert.True(Table.IsYes(" ДА ") && !Table.IsYes(Table.Auto) && !Table.IsYes(Table.Done));
+    }
+}
