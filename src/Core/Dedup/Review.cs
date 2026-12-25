@@ -56,7 +56,8 @@ public sealed partial class Engine
     {
         if (Report(chat.Id) is not { } t || t.Col("ID дубля") < 0) return null;
         var rows = t.Rows.Where(r => t.Id(r, "ID дубля") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
-        var all = rows.GroupBy(r => t.Id(r, "ID оригинала")).OrderBy(g => !g.Any(r => Table.IsYes(t.Get(r, "Удалить")))).ThenBy(g => g.Key).ToList();   // сначала те, где есть что удалять
+        var all = rows.GroupBy(r => t.Id(r, "ID оригинала")).OrderBy(g => g.Any(r => Table.IsYes(t.Get(r, "Удалить"))) ? 0 : g.All(r => t.Get(r, "Подпись").StartsWith(Planned.Stays)) ? 2 : 1)
+            .ThenBy(g => g.Key).ToList();   // сначала те, где есть что удалять, в конце те, где всё под защитой
         var shown = Cfg.MaxGroups > 0 ? all.Take(Cfg.MaxGroups) : all;
         // Альбом повторился целиком, если каждое его сообщение — дубль чего-то вне альбома, а помешала только подпись
         var (gids, kept) = (Store.InAlbums(chat.Id), LoadKept(chat.Id));

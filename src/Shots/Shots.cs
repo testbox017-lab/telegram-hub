@@ -50,7 +50,7 @@ internal static class Shots
         for (var i = 0; i < 700; i++)
         {
             var orig = 1000 + i / 3 * 10;
-            var why = i % 7 == 3 ? D.Planned.OwnCaption : i % 11 == 5 ? D.Planned.PartOfAlbum : i % 13 == 4 ? D.Planned.Stays + "на него ответили" : i == 6 ? D.Planned.Stays + "закреплено" : "";
+            var why = i % 7 == 3 ? D.Planned.OwnCaption : i % 11 == 5 ? D.Planned.PartOfAlbum : i % 13 == 4 ? D.Planned.Stays + "на него ответили" : i == 1 ? D.Planned.Stays + "закреплено" : "";
             report.Rows.Add([i % 6 < 3 ? "фото" : "видео", $"{50000 + i}", "2026-12-23 18:05", i % 6 < 3 ? "0,21" : "14,80", "0", $"{orig}", group.Link(orig), group.Link(50000 + i), i % 6 < 3 ? "" : "Поездка в горы, день второй.mp4", why, why == "" ? "да" : ""]);
         }
         report.Save(_ => { });
