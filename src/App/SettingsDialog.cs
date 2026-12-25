@@ -344,7 +344,8 @@ public static class SettingsDialog
         var page = new Border();
         foreach (var (group, items) in Pages.Zip(bodies).GroupBy(p => p.First.Topic).Select(g => (g.Key, g.ToList())))
         {
-            list.Items.Add(new ListBoxItem { Content = Ui.Small(group.Title()), IsEnabled = false, Focusable = false, Margin = new(0, list.Items.Count == 0 ? 0 : 10, 0, 0) });
+            // Название раздела: цветом и жирным, страницы под ним с отступом
+            list.Items.Add(new ListBoxItem { Content = Ui.Text(group.Title(), 15, true, "AccentTextFillColorPrimaryBrush"), IsEnabled = false, Focusable = false, Margin = new(0, list.Items.Count == 0 ? 0 : 10, 0, 0) });
             var free = group switch { Topic.Forward => forwardFree, Topic.Dedup => dedupFree, _ => true };
             foreach (var ((_, name), body) in items)
             {
@@ -352,7 +353,7 @@ public static class SettingsDialog
                 var column = Ui.Column(Ui.Text(name, 18, true).With(bottom: 12));
                 if (!free) column.Children.Add(Ui.Text("Вкладка сейчас работает. Чтобы изменить эти настройки, нажмите в ней «Стоп».", 13, brush: "SystemFillColorCautionBrush").With(bottom: 10));
                 column.Children.Add(body);
-                list.Items.Add(new ListBoxItem { Content = Ui.Text(name), Tag = Ui.Scroll(new Border { Child = column, Padding = new(2, 2, 0, 8) }) });
+                list.Items.Add(new ListBoxItem { Content = Ui.Text(name).With(left: 12), Tag = Ui.Scroll(new Border { Child = column, Padding = new(2, 2, 0, 8) }) });
             }
         }
         list.SelectionChanged += (_, _) => page.Child = (list.SelectedItem as ListBoxItem)?.Tag as UIElement;
