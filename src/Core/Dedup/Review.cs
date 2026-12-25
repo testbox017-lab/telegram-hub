@@ -13,6 +13,9 @@ public sealed class ReviewItem(int id, string link, string info, string note, bo
     /// <summary>Оригинал: его удалить нельзя.</summary>
     public bool Locked => locked;
     public bool Delete { get; set; }
+    /// <summary>Целый дубль, у которого только подпись своя: его отмечают кнопки «со своей подписью».
+    /// Часть альбома сюда не входит (в альбоме осталась бы дыра), оставленное человеком тоже.</summary>
+    public bool OwnCaption { get; init; }
     internal List<string> Row => row;
     internal bool Auto { get; init; }
 }
@@ -47,10 +50,18 @@ public sealed partial class Engine
         var rows = t.Rows.Where(r => t.Id(r, "ID дубля") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
         var all = rows.GroupBy(r => t.Id(r, "ID оригинала")).OrderBy(g => !g.Any(r => Table.IsYes(t.Get(r, "Удалить")))).ThenBy(g => g.Key).ToList();   // сначала те, где есть что удалять
         var shown = Cfg.MaxGroups > 0 ? all.Take(Cfg.MaxGroups) : all;
+        var (albums, kept) = (Store.InAlbums(chat.Id), LoadKept(chat.Id));
+        ReviewItem Dup(List<string> r)
+        {
+            var (dup, why) = (t.Id(r, "ID дубля"), t.Get(r, "Подпись"));
+            var own = why == Planned.OwnCaption;
+            var note = own && albums.Contains(dup) ? why + ", часть альбома" : own && kept.Contains(dup) ? why + ", " + Planned.KeptByUser : why;
+            return new(dup, t.Get(r, "Ссылка на дубль"), Info(t, r), note, false, r) { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = own && note == why };
+        }
         var groups = shown.Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
         [
             new(g.Key, t.Get(g.First(), "Ссылка на оригинал"), "", "", true, []),
-            .. g.Select(r => new ReviewItem(t.Id(r, "ID дубля"), t.Get(r, "Ссылка на дубль"), Info(t, r), t.Get(r, "Подпись"), false, r) { Delete = Table.IsYes(t.Get(r, "Удалить")) }),
+            .. g.Select(Dup),
         ])).ToList();
         return new(chat, false, t, groups, all.Count - groups.Count);
     }

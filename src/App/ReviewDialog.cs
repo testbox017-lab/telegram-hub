@@ -26,11 +26,18 @@ public static class ReviewDialog
         var column = new StackPanel();
         var scroll = Ui.Scroll(column);
         var (info, where) = (Ui.Text(""), Ui.Text(""));
-        Button back = null!, next = null!;
+        Button back = null!, next = null!, captions = null!, allCaptions = null!;
 
         IEnumerable<D.ReviewGroup> OnPage() => review.Groups.Skip(page * PageSize).Take(PageSize);
         List<D.ReviewItem> Shown(D.ReviewGroup g) => review.Similar ? g.Items : [.. g.Items.Take(MaxTiles)];
-        void Count() => info.Text = $"Отмечено к удалению: {review.ToDelete}" + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "");
+        IEnumerable<D.ReviewItem> Captions(IEnumerable<D.ReviewGroup> groups) => groups.SelectMany(Shown).Where(i => i.OwnCaption && !i.Delete);
+        void Count()
+        {
+            info.Text = $"Отмечено к удалению: {review.ToDelete}" + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "");
+            if (review.Similar) return;
+            foreach (var (b, name, n) in ((Button, string, int)[])[(captions, "На странице", Captions(OnPage()).Count()), (allCaptions, "На всех страницах", Captions(review.Groups).Count())])
+                (b.Content, b.IsEnabled) = ($"{name} ({n})", n > 0);
+        }
 
         void Fill()
         {
@@ -123,6 +130,15 @@ public static class ReviewDialog
             Fill();
         }
 
+        void MarkCaptions(IEnumerable<D.ReviewGroup> groups)
+        {
+            foreach (var i in Captions(groups).ToList()) i.Delete = true;
+            changed = true;
+            var at = scroll.VerticalOffset;
+            Fill();
+            scroll.ScrollToVerticalOffset(at);
+        }
+
         back = Ui.Button("← Назад", () => Go(-1));
         next = Ui.Button("Дальше →", () => Go(1));
         var hint = Ui.Text(review.Similar
@@ -130,8 +146,15 @@ public static class ReviewDialog
             : "С красной рамкой то, что удалится, с зелёной оригинал, он останется. Нажмите на картинку, чтобы оставить её. Оставленное не удалится и после новых проверок.");
         var bar = new DockPanel { Margin = new(0, 8, 0, 0) };
         var left = Ui.Row(back, next, where.With(right: 16, bottom: 8), Ui.Button("Снять отметки на странице", () => Mark(false)));
-        if (!review.Similar) left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
-        bar.Children.Add(left);
+        if (!review.Similar)
+        {
+            const string tip = "Ставит отметки у дублей, которые отличаются только подписью. Их текст удалится вместе с ними.\nЧасти альбомов и то, что вы решили оставить, не отмечает.";
+            left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
+            captions = Ui.Button("", () => MarkCaptions(OnPage()), tip: tip);
+            allCaptions = Ui.Button("", () => MarkCaptions(review.Groups), tip: tip);
+            foreach (var b in (Button[])[captions, allCaptions]) ToolTipService.SetShowOnDisabled(b, true);
+        }
+        bar.Children.Add(review.Similar ? left : Ui.Column(left, Ui.Row(Ui.Text("Отметить дубли со своей подписью:").With(right: 10, bottom: 8), captions, allCaptions)));
         var body = new DockPanel();
         foreach (var (e, d) in ((FrameworkElement, Dock)[])[(hint.With(bottom: 10), Dock.Top), (info.With(top: 4), Dock.Bottom), (bar, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }
         body.Children.Add(scroll);

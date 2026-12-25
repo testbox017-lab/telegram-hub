@@ -138,6 +138,41 @@ public sealed class CheckTests : EngineTest
     }
 
     [Fact]
+    public async Task OwnCaptionsAreMarkedOnlyByHand()
+    {
+        // 3 — часть альбома, 4 человек раньше отметил и снова снял
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, "своё", Photo(1)), Msg(3, "альбом", Photo(1), album: 7), Msg(9, media: Photo(9), album: 7), Msg(4, "ещё", Photo(1)));
+        var e = New();
+        await e.Check(Group, false, None);
+        ReviewItem Item(Review r, int id) => r.Groups[0].Items.Single(i => i.Id == id);
+        foreach (var on in (bool[])[true, false])
+        {
+            var r = e.ReviewReport(Group)!;
+            Assert.True(Item(r, 2).OwnCaption && !Item(r, 3).OwnCaption && !Item(r, 1).OwnCaption);
+            Item(r, 4).Delete = on;
+            e.SaveReview(r);
+        }
+        var review = e.ReviewReport(Group)!;
+        Assert.Equal([2], review.Groups.SelectMany(g => g.Items).Where(i => i.OwnCaption).Select(i => i.Id));
+        Item(review, 2).Delete = true;
+        e.SaveReview(review);
+        Assert.Equal(1, e.Pending(Group.Id).Count);
+
+        // Автоудаление сначала проверяет заново, и ручные отметки ему не достаются
+        Cfg.AutoDelete = true;
+        await New().Auto(Group, None);
+        Assert.Empty(Tg.Deleted);
+
+        // Удаление человеком: отмеченный уходит, остальные на месте
+        e = New();
+        review = e.ReviewReport(Group)!;
+        Item(review, 2).Delete = true;
+        e.SaveReview(review);
+        Assert.Equal(1, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 3, 4, 9], Ids(Group).Order());
+    }
+
+    [Fact]
     public async Task OldReportAsksFirst()
     {
         Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
