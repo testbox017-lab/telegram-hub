@@ -7,7 +7,8 @@ public readonly record struct CoarseKey(Kind Kind, long A, int Dur, string Name)
 public sealed class Planned(int dup, int orig, string why)
 {
     public const string OwnCaption = "у дубля своя подпись", KeptByUser = "оставлено вами", PartOfAlbum = "часть альбома (повторяется не весь альбом)",
-        SameAlbum = "оригинал в том же альбоме";
+        SameAlbum = "оригинал в том же альбоме",
+        Stays = "останется: ";   // начало пометки у защищённых: дальше причина
     public int Dup => dup;
     public int Orig => orig;
     public string Why { get; set; } = why;

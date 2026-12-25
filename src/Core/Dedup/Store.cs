@@ -53,6 +53,12 @@ public sealed class Cache
     public double Factor => Math.Max(1, (double)Messages / Math.Max(1, Files.Count));
 }
 
+[Flags]
+public enum GuardFlags { None = 0, Pinned = 1, Replied = 2, Reactions = 4, Mine = 8 }
+
+/// <summary>То, от чего зависит, можно ли удалять сообщение. Само решение принимается по нынешним настройкам.</summary>
+public readonly record struct Guard(GuardFlags Flags, long Author);
+
 /// <summary>База scan_ID.db (SQLite). Формат тот же, что у версии на Python: её файл можно просто скопировать.</summary>
 public sealed class Store(string dir, double recheckHours, Random? random = null)
 {
@@ -76,6 +82,7 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
                     id INTEGER PRIMARY KEY, kind TEXT, fid INTEGER, size INTEGER, dur INTEGER,
                     name TEXT, date TEXT, w INTEGER, h INTEGER, ph INTEGER, cap TEXT, gid INTEGER);
                 CREATE TABLE IF NOT EXISTS checked(id INTEGER PRIMARY KEY, t REAL);
+                CREATE TABLE IF NOT EXISTS guard(id INTEGER PRIMARY KEY, flags INTEGER, author INTEGER);
                 """);
             return con;
         }
@@ -172,6 +179,39 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
         using var con = Open(chat);
         using var t = con.BeginTransaction();
         Many(con, t, "DELETE FROM files WHERE id=$1", ids, id => [id]);
+        Many(con, t, "DELETE FROM checked WHERE id=$1", ids, id => [id]);
+        Many(con, t, "DELETE FROM guard WHERE id=$1", ids, id => [id]);
+        t.Commit();
+    }
+
+    /// <summary>Что известно о защите сообщений от удаления.</summary>
+    public Dictionary<int, Guard> Guards(long chat)
+    {
+        if (!Exists(chat)) return [];
+        using var con = Open(chat);
+        using var c = con.CreateCommand();
+        c.CommandText = "SELECT id, flags, author FROM guard";
+        using var r = c.ExecuteReader();
+        var o = new Dictionary<int, Guard>();
+        while (r.Read()) o[r.GetInt32(0)] = new((GuardFlags)r.GetInt32(1), r.GetInt64(2));
+        return o;
+    }
+
+    public void SaveGuards(long chat, IReadOnlyDictionary<int, Guard> guards)
+    {
+        if (!Exists(chat) || guards.Count == 0) return;
+        using var con = Open(chat);
+        using var t = con.BeginTransaction();
+        Many(con, t, "INSERT OR REPLACE INTO guard VALUES ($1, $2, $3)", guards, g => [g.Key, (int)g.Value.Flags, g.Value.Author]);
+        t.Commit();
+    }
+
+    /// <summary>Сведения о сообщениях устарели: следующая проверка перечитает их.</summary>
+    public void Uncheck(long chat, IReadOnlyCollection<int> ids)
+    {
+        if (!Exists(chat) || ids.Count == 0) return;
+        using var con = Open(chat);
+        using var t = con.BeginTransaction();
         Many(con, t, "DELETE FROM checked WHERE id=$1", ids, id => [id]);
         t.Commit();
     }

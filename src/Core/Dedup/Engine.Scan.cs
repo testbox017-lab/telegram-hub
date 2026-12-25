@@ -26,7 +26,7 @@ public sealed partial class Engine
     private async Task<int> TopId(InputPeer peer, CancellationToken ct) => (await Call(() => _tg.History(peer, 0, 0, 1), ct)).FirstOrDefault()?.ID ?? 0;
 
     /// <summary>Дочитывает новые сообщения в кэш. Fresh — прочитанные только что, они точно на месте.</summary>
-    private async Task<(Cache Cache, HashSet<int> Fresh)> Scan(Chat chat, bool full, CancellationToken ct)
+    private async Task<(Cache Cache, HashSet<int> Fresh)> Scan(Chat chat, bool full, CancellationToken ct, Dictionary<int, Guard>? guards = null)
     {
         var store = Store;
         var cache = full ? new Cache { Reset = true } : store.Load(chat.Id);
@@ -49,6 +49,7 @@ public sealed partial class Engine
                     found++;
                     cache.Files[m.ID] = e;
                     fresh.Add(m.ID);
+                    if (guards != null && GuardOf(chat, m) is { } g) guards[m.ID] = g;
                 }
                 if (top > start) Note($"Прочитано новых сообщений: {seen}, файлов: {found}", cache.LastId - start, top - start, began);
                 if (Environment.TickCount64 - saved < Cfg.SaveEvery * 1000) continue;

@@ -5,7 +5,7 @@ namespace Hub.Dedup;
 /// <summary>Итог проверки.</summary>
 public sealed class CheckResult
 {
-    public int Files, ToDelete, OwnCaption, InAlbum, KeptByUser;
+    public int Files, ToDelete, OwnCaption, InAlbum, KeptByUser, Protected;
     public long Bytes;
     public required string Report;
     public List<string> Lines { get; } = [];
@@ -36,7 +36,8 @@ public sealed partial class Engine
         if (kinds.Count == 0) throw new StopException("Не выбран ни один тип сообщений");
         Say($"Проверка{(full ? " заново" : "")}: «{chat.Title}». Сравнение {Cfg.CompareName}, оставляю {Cfg.KeepName}.");
         ForgetPythonDeleted(chat.Id);
-        var (cache, fresh) = await Scan(chat, full, ct);
+        var guards = new Dictionary<int, Guard>();
+        var (cache, fresh) = await Scan(chat, full, ct, guards);
         var (files, index, known) = (cache.Files, IndexOf(cache), new Dictionary<int, MessageBase?>());
 
         // 1) Старым фото того же размера не хватает разрешения и превью: дочитываем один раз
@@ -71,11 +72,13 @@ public sealed partial class Engine
 
         // 3) Перечитываем то, что пойдёт под удаление, и оригиналы: их могли удалить вручную. Недавно проверенные пропускаем.
         // Изменилось — решаем заново: у нового оригинала тоже нужна проверка
-        var recent = store.CheckedRecently(chat.Id);
+        // О каждом дубле нужно знать и то, защищён ли он: о ком не знаем, перечитываем
+        var (recent, stored) = (store.CheckedRecently(chat.Id), store.Guards(chat.Id));
         for (var i = 0; i < 3; i++)
         {
             var need = plan.Where(p => p.Why == "").SelectMany(p => (int[])[p.Dup, p.Orig]).Distinct()
-                .Where(id => !fresh.Contains(id) && !known.ContainsKey(id) && !recent.Contains(id)).Order().ToList();
+                .Where(id => !recent.Contains(id)).Concat(plan.Select(p => p.Dup).Where(id => !stored.ContainsKey(id))).Distinct()
+                .Where(id => !fresh.Contains(id) && !known.ContainsKey(id)).Order().ToList();
             if (need.Count == 0) break;
             Say($"Проверяю, на месте ли дубли и их оригиналы: {need.Count}.");
             await Fetch(chat, need, known, index, ct);
@@ -86,6 +89,15 @@ public sealed partial class Engine
             groups = Groups();
             plan = Plan();
         }
+
+        // 4) Защищённое не отмечаем: перед удалением программа всё равно его пропустит
+        foreach (var (id, m) in known) if (GuardOf(chat, m) is { } g) guards[id] = g;
+        store.SaveGuards(chat.Id, plan.Select(p => p.Dup).Where(guards.ContainsKey).Distinct().ToDictionary(id => id, id => guards[id]));
+        HashSet<long> authors;
+        try { authors = await ProtectedAuthors(ct); }
+        catch (StopException e) { Say(e.Message + "."); authors = []; }   // удалить с такой ошибкой в настройках не получится, а проверить можно
+        foreach (var p in plan)
+            if (p.Why != Planned.KeptByUser && (guards.TryGetValue(p.Dup, out var g) || stored.TryGetValue(p.Dup, out g)) && Protection(chat, g, authors) is { Length: > 0 } why) p.Why = Planned.Stays + why;
 
         var table = new Table(ReportPath(chat.Id), "Тип", "ID дубля", "Дата", "Размер, МБ", "Длительность, с", "ID оригинала",
             "Ссылка на оригинал", "Ссылка на дубль", "Имя файла", "Подпись", "Удалить");
@@ -98,7 +110,9 @@ public sealed partial class Engine
             ToDelete = plan.Count(p => p.Why == ""), Bytes = plan.Where(p => p.Why == "").Sum(p => files[p.Dup].Size),
             OwnCaption = plan.Count(p => p.Why == Planned.OwnCaption), KeptByUser = plan.Count(p => p.Why == Planned.KeptByUser),
         };
-        r.InAlbum = plan.Count(p => p.Why != "") - r.OwnCaption - r.KeptByUser;
+        var stays = plan.Where(p => p.Why.StartsWith(Planned.Stays)).GroupBy(p => p.Why[Planned.Stays.Length..]).Select(g => $"{g.Key}: {g.Count()}").ToList();
+        r.Protected = plan.Count(p => p.Why.StartsWith(Planned.Stays));
+        r.InAlbum = plan.Count(p => p.Why != "") - r.OwnCaption - r.KeptByUser - r.Protected;
         var total = groups.GroupBy(g => files[g[0]].Kind).ToDictionary(g => g.Key, g => g.Sum(x => x.Count));
         var dups = plan.GroupBy(p => files[p.Dup].Kind).ToDictionary(g => g.Key, g => g.Count());
         r.Lines.Add($"Сообщений выбранных типов: {r.Files}.");
@@ -107,6 +121,7 @@ public sealed partial class Engine
         if (r.OwnCaption > 0) r.Lines.Add($"Не отмечены: {r.OwnCaption} со своей подписью, чтобы не потерять текст.");
         if (r.InAlbum > 0) r.Lines.Add($"Не отмечены: {r.InAlbum} из альбомов, которые повторились не целиком.");
         if (r.KeptByUser > 0) r.Lines.Add($"Не отмечены: {r.KeptByUser}, которые вы раньше решили оставить.");
+        if (r.Protected > 0) r.Lines.Add($"Не отмечены: {r.Protected} под защитой ({string.Join(", ", stays)}).");
         foreach (var l in r.Lines) Say(l);
         if (Cfg.LookFirst) { Cfg.LookFirst = false; saveSettings(); }
         return (r, cache, groups);
@@ -166,7 +181,7 @@ public sealed partial class Engine
         Say($"Найдено того, что уже есть в источнике: {plan.Count}, к удалению {delete.Count} ({Fmt.Size(delete.Keys.Sum(id => b.Files[id].Size))}).");
         if (plan.Count > delete.Count) Say($"Не удаляю {plan.Count - delete.Count}: своя подпись, в источнике есть не весь альбом или вы раньше решили оставить.");
         if (delete.Count == 0) return;
-        await DeleteIds(chat, [.. delete.Keys.Order()], delete, source, knownB, b.Files.Count, ask, "из другой группы", done => MarkDone(table, "ID дубля", done), ct);
+        await DeleteIds(chat, [.. delete.Keys.Order()], delete, source, knownB, b.Files.Count, ask, "из другой группы", table, "ID дубля", ct);
     }
 
     private void MarkDone(Table t, string idColumn, IReadOnlyCollection<int> ids)

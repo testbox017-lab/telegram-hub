@@ -13,6 +13,8 @@ public sealed class ReviewItem(int id, string link, string info, string note, bo
     /// <summary>Оригинал: его удалить нельзя.</summary>
     public bool Locked => locked;
     public bool Delete { get; set; }
+    /// <summary>Защищено настройками «Что не удалять»: отметить нельзя, программа его всё равно пропустит.</summary>
+    public bool Guarded { get; init; }
     /// <summary>Дубль отличается только подписью: его отмечают кнопки «со своей подписью».
     /// Оставленное человеком сюда не входит, часть альбома — только если повторился весь альбом: иначе в нём осталась бы дыра.</summary>
     public bool OwnCaption { get; init; }
@@ -71,8 +73,8 @@ public sealed partial class Engine
             var stays = kept.Contains(id);
             var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : reason == Planned.KeptByUser ? reason
                 : string.Join(", ", ((string[])[reason, own && part ? "часть альбома" : "", stays ? Planned.KeptByUser : ""]).Where(s => s != ""));
-            return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, false, r)
-                { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
+            return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, reason.StartsWith(Planned.Stays), r)
+                { Guarded = reason.StartsWith(Planned.Stays), Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
         }
         var groups = shown.Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
         [
@@ -87,10 +89,15 @@ public sealed partial class Engine
     {
         if (LoadNewest(SimilarPath(chat.Id)) is not { } t || t.Col("ID сообщения") < 0) return null;
         var rows = t.Rows.Where(r => t.Id(r, "ID сообщения") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
+        // Поиск похожих сообщения не перечитывает: о защите знаем по прежним проверкам и удалениям
+        var (guards, authors) = (Store.Guards(chat.Id), Cfg.ProtectAuthors.Select(a => long.TryParse(a, out var id) ? id : 0).Where(a => a != 0).ToHashSet());
         var groups = rows.GroupBy(r => t.Get(r, "Группа")).Where(g => g.Count() > 1).Select(g => new ReviewGroup($"Похожие фото, группа {g.Key}", [.. g.Select(r =>
         {
             var auto = t.Get(r, "Удалить").Trim() == Table.Auto;
-            return new ReviewItem(t.Id(r, "ID сообщения"), t.Get(r, "Ссылка"), Info(t, r), auto ? "отметила программа" : "", false, r) { Delete = auto || Table.IsYes(t.Get(r, "Удалить")), Auto = auto };
+            var id = t.Id(r, "ID сообщения");
+            if (guards.TryGetValue(id, out var guard) && Protection(chat, guard, authors) is { Length: > 0 } why)
+                return new ReviewItem(id, t.Get(r, "Ссылка"), Info(t, r), Planned.Stays + why, true, r) { Guarded = true };
+            return new ReviewItem(id, t.Get(r, "Ссылка"), Info(t, r), auto ? "отметила программа" : "", false, r) { Delete = auto || Table.IsYes(t.Get(r, "Удалить")), Auto = auto };
         })])).ToList();
         return new(chat, true, t, groups, 0);
     }
@@ -106,7 +113,7 @@ public sealed partial class Engine
         {
             var seen = LoadIds(SeenName(id));
             foreach (var g in review.Groups.Where(g => g.Seen))
-                foreach (var i in g.Items)
+                foreach (var i in g.Items.Where(i => !i.Locked))
                 {
                     t.Set(i.Row, "Удалить", i.Delete ? Table.Yes : "");
                     if (i.Delete) seen.Remove(i.Id); else seen.Add(i.Id);

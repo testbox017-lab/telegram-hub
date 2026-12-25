@@ -70,6 +70,6 @@ public sealed partial class Engine
             foreach (var i in marks[true]) { delete.Add(i); origOf[i] = keep; }
         }
         if (delete.Count == 0) { Say("Нечего удалять: ничего не отмечено."); return 0; }
-        return await DeleteIds(chat, delete, origOf, chat, known, index.Ids.Length, ask, "похожие", done => MarkDone(t, "ID сообщения", done), ct);
+        return await DeleteIds(chat, delete, origOf, chat, known, index.Ids.Length, ask, "похожие", t, "ID сообщения", ct);
     }
 }

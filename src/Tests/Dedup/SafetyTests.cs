@@ -50,6 +50,65 @@ public sealed class SafetyTests : EngineTest
     }
 
     [Fact]
+    public async Task Protected_is_not_offered_for_deletion()
+    {
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, media: Photo(1)).Replied(), Msg(3, media: Photo(1)).Pinned(), Msg(4, media: Photo(1)), Msg(5, "своё", Photo(1)).Replied());
+        for (var i = 0; i < 2; i++)   // и когда сообщения только что прочитаны, и когда известны из базы
+        {
+            var r = await New().Check(Group, false, None);
+            Assert.Equal((1, 3, 0, 0), (r.ToDelete, r.Protected, r.OwnCaption, r.InAlbum));
+            Assert.Contains("на него ответили: 2, закреплено: 1", r.Text);
+        }
+        var items = New().ReviewReport(Group)!.Groups[0].Items;
+        Assert.Equal([2, 3, 5], items.Where(i => i.Guarded && i.Locked && !i.Delete && !i.OwnCaption).Select(i => i.Id));
+        Assert.Equal("останется: на него ответили", items.Single(i => i.Id == 2).Note);
+
+        // Настройку выключили: следующая проверка снова предлагает
+        Cfg.ProtectReplied = false;
+        Assert.Equal(2, (await New().Check(Group, false, None)).ToDelete);
+    }
+
+    [Fact]
+    public async Task Protection_found_during_deletion_is_remembered()
+    {
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, media: Photo(1)), Msg(3, media: Photo(1)));
+        await New().Check(Group, false, None);
+        ((Message)In(Group)[1]).Replied();   // ответили уже после проверки
+        Assert.Equal(1, await New().DeleteReport(Group, Ask, None));
+        Assert.True(New().ReviewReport(Group)!.Groups[0].Items.Single(i => i.Id == 2).Guarded);
+        Assert.Equal(0, New().Pending(Group.Id).Count);
+        var r = await New().Check(Group, false, None);
+        Assert.Equal((0, 1), (r.ToDelete, r.Protected));
+    }
+
+    /// <summary>База прежней версии ничего не знает о защите: сообщения один раз перечитываются.</summary>
+    [Fact]
+    public async Task Old_base_learns_protection_once()
+    {
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, media: Photo(1)));
+        await New().Check(Group, false, None);
+        using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={PathOf($"scan_{Group.Id}.db")};Pooling=False"))
+        {
+            con.Open();
+            using var c = con.CreateCommand();
+            c.CommandText = "DROP TABLE guard";
+            c.ExecuteNonQuery();
+        }
+        ((Message)In(Group)[1]).Replied();
+        Assert.Equal(1, (await New().Check(Group, false, None)).Protected);
+    }
+
+    [Fact]
+    public async Task Changed_file_is_not_offered_again()
+    {
+        Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));
+        await New().Check(Group, false, None);
+        In(Group)[1] = Msg(2, media: Video(77, 555));
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal(0, (await New().Check(Group, false, None)).ToDelete);
+    }
+
+    [Fact]
     public async Task Kept_copy_is_not_marked_again()
     {
         Put(Group, Msg(1, media: Photo(1)), Msg(2, media: Photo(1)));

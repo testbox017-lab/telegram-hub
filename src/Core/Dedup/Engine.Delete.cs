@@ -62,7 +62,7 @@ public sealed partial class Engine
         ids = await Verify(chat, ids, origOf, known, ct);
         if (ids.Count == 0) { Say("После сверки удалять нечего."); return 0; }
         var total = Store.Index(chat.Id).Ids.Length;
-        return await DeleteIds(chat, ids, origOf, chat, known, total, ask, how, done => MarkDone(table, "ID дубля", done), ct);
+        return await DeleteIds(chat, ids, origOf, chat, known, total, ask, how, table, "ID дубля", ct);
     }
 
     /// <summary>Оставляет только дубли, у которых оригинал на месте и это по нынешним правилам тот же файл.</summary>
@@ -83,6 +83,7 @@ public sealed partial class Engine
         if (lost > 0) Say($"  не удаляю {lost}: их оригиналов уже нет, это последние копии. Проверьте группу заново.");
         if (gone > 0) Say($"  уже удалены раньше: {gone}.");
         if (differ.Count > 0) Say($"  не удаляю {differ.Count}: это не тот же файл, что оригинал. Например: {string.Join(", ", differ.Take(3).Select(chat.Link))}.");
+        Store.Uncheck(chat.Id, [.. differ.SelectMany(i => (int[])[i, origOf[i]])]);   // иначе проверка ещё несколько дней предлагала бы их снова
         Store.Forget(chat.Id, [.. need.Where(i => known[i] == null)]);   // чтобы следующая проверка выбрала новый оригинал
         return keep;
     }
@@ -108,15 +109,34 @@ public sealed partial class Engine
     }
 
     /// <summary>Почему сообщение нельзя удалять; пусто — можно.</summary>
-    private string Protection(Chat chat, MessageBase? message, HashSet<long> authors)
+    private string Protection(Chat chat, MessageBase? message, HashSet<long> authors) => GuardOf(chat, message) is { } g ? Protection(chat, g, authors) : "";
+
+    private string Protection(Chat chat, Guard g, HashSet<long> authors)
     {
-        if (message is not Message m) return "";
-        if (Cfg.ProtectPinned && m.flags.HasFlag(Message.Flags.pinned)) return "закреплено";
-        if (Cfg.ProtectReplied && m.replies?.replies > 0) return "на него ответили";
-        if (Cfg.ProtectReactions && m.reactions?.results?.Any(r => r.count > 0) == true) return "есть реакции";
-        if (authors.Contains(m.from_id != null ? Chat.FullId(m.from_id) : chat.Id)) return "автор в исключениях";
-        if (!chat.CanDelete && !m.flags.HasFlag(Message.Flags.out_)) return "чужое, а прав администратора нет";
+        if (Cfg.ProtectPinned && g.Flags.HasFlag(GuardFlags.Pinned)) return "закреплено";
+        if (Cfg.ProtectReplied && g.Flags.HasFlag(GuardFlags.Replied)) return "на него ответили";
+        if (Cfg.ProtectReactions && g.Flags.HasFlag(GuardFlags.Reactions)) return "есть реакции";
+        if (authors.Contains(g.Author)) return "автор в исключениях";
+        if (!chat.CanDelete && !g.Flags.HasFlag(GuardFlags.Mine)) return "чужое, а прав администратора нет";
         return "";
+    }
+
+    private static Guard? GuardOf(Chat chat, MessageBase? message) => message is not Message m ? null : new(
+        (m.flags.HasFlag(Message.Flags.pinned) ? GuardFlags.Pinned : 0) | (m.replies?.replies > 0 ? GuardFlags.Replied : 0)
+        | (m.reactions?.results?.Any(r => r.count > 0) == true ? GuardFlags.Reactions : 0) | (m.flags.HasFlag(Message.Flags.out_) ? GuardFlags.Mine : 0),
+        m.from_id != null ? Chat.FullId(m.from_id) : chat.Id);
+
+    /// <summary>Программа их не удалит: в отчёте снимаем отметку и пишем почему, иначе они предлагались бы снова и снова.</summary>
+    private void MarkGuarded(Table t, string idColumn, IEnumerable<(int Id, string Why)> skipped)
+    {
+        var why = skipped.ToDictionary(x => x.Id, x => Planned.Stays + x.Why);
+        foreach (var r in t.Rows)
+        {
+            if (!why.TryGetValue(t.Id(r, idColumn), out var text)) continue;
+            t.Set(r, "Удалить", "");
+            if (t.Col("Подпись") >= 0) t.Set(r, "Подпись", text);
+        }
+        t.Save(Say);
     }
 
     /// <summary>Причина не удалять столько сразу. Защита от ошибки в правилах, из-за которой дублями сочлись бы разные файлы.</summary>
@@ -131,11 +151,13 @@ public sealed partial class Engine
     // ---------------------------------------------------------------- само удаление
 
     private async Task<int> DeleteIds(Chat chat, List<int> ids, IReadOnlyDictionary<int, int> origOf, Chat origChat, Dictionary<int, MessageBase?> known,
-        int total, Ask? ask, string how, Action<IReadOnlyCollection<int>> onDone, CancellationToken ct)
+        int total, Ask? ask, string how, Table table, string idColumn, CancellationToken ct)
     {
         var authors = await ProtectedAuthors(ct);
         await Fetch(chat, ids, known, Store.Index(chat.Id), ct);
         var skipped = ids.Select(i => (Id: i, Why: Protection(chat, known[i], authors))).Where(x => x.Why != "").ToList();
+        Store.SaveGuards(chat.Id, ids.Where(i => known[i] is Message).ToDictionary(i => i, i => GuardOf(chat, known[i])!.Value));
+        if (skipped.Count > 0) MarkGuarded(table, idColumn, skipped);
         foreach (var g in skipped.GroupBy(x => x.Why)) Say($"  не удаляю ({g.Key}): {g.Count()}.");
         ids = [.. ids.Except(skipped.Select(x => x.Id))];
         if (ids.Count == 0) { Say("Удалять нечего."); return 0; }
@@ -191,7 +213,7 @@ public sealed partial class Engine
         {
             Deleting = false;
             // И при «Стоп», и при ошибке: удалённое отмечаем, чтобы потом просто продолжить
-            if (done.Count > 0) { Store.Forget(chat.Id, done); onDone(done); }
+            if (done.Count > 0) { Store.Forget(chat.Id, done); MarkDone(table, idColumn, done); }
             Say($"Удалено сообщений: {done.Count}{(done.Count < ids.Count ? $" из {ids.Count}" : "")}.");
         }
         return done.Count;

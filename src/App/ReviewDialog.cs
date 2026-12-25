@@ -80,7 +80,7 @@ public static class ReviewDialog
             var frame = new Border { CornerRadius = new(6), Width = 164, Height = 164, Child = new Grid { Children = { none, image } }, BorderThickness = new(2) };
             frame.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorSecondaryBrush");
             var check = new CheckBox { Content = i.Locked ? "останется" : "удалить", IsChecked = !i.Locked && i.Delete, IsEnabled = !i.Locked, FontSize = 14, MinWidth = 0 };
-            void Frame() => frame.SetResourceReference(Border.BorderBrushProperty, i.Delete ? "SystemFillColorCriticalBrush" : i.Locked ? "SystemFillColorSuccessBrush" : "ControlStrokeColorDefaultBrush");
+            void Frame() => frame.SetResourceReference(Border.BorderBrushProperty, i.Delete ? "SystemFillColorCriticalBrush" : i.Locked && !i.Guarded ? "SystemFillColorSuccessBrush" : "ControlStrokeColorDefaultBrush");
             void Set(bool on)
             {
                 (i.Delete, check.IsChecked, changed) = (on, on, true);
