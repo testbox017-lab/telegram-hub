@@ -40,8 +40,12 @@ public sealed class ReviewGroup(string title, List<ReviewItem> items)
 }
 
 /// <summary>Найденное с картинками: точные дубли по отчёту или похожие фото. Отметки сохраняются в тот же отчёт.</summary>
-public sealed class Review(Chat chat, bool similar, Table table, List<ReviewGroup> groups, int hidden)
+public sealed class Review(Chat chat, bool similar, Table table, List<ReviewGroup> groups, int hidden, List<ReviewItem> outside)
 {
+    private const int MaxTiles = 60;   // у одной ссылки или картинки бывают сотни копий
+    private readonly HashSet<ReviewItem> _visible = [.. groups.SelectMany(g => similar ? g.Items : g.Items.Take(MaxTiles))];
+    private readonly ILookup<long, ReviewItem> _albums = groups.SelectMany(g => g.Items).Concat(outside).Where(i => i.Album.Count > 0).ToLookup(i => i.Album.Id);
+
     public Chat Chat => chat;
     public bool Similar => similar;
     public List<ReviewGroup> Groups => groups;
@@ -49,7 +53,26 @@ public sealed class Review(Chat chat, bool similar, Table table, List<ReviewGrou
     public int Hidden => hidden;
     internal Table Table => table;
     /// <summary>Отметки программы считаются, только если их видел человек.</summary>
-    public int ToDelete => groups.Sum(g => g.Items.Count(i => i.Delete && (g.Seen || !i.Auto)));
+    public int ToDelete => groups.Sum(g => g.Items.Count(i => i.Delete && (g.Seen || !i.Auto))) + outside.Count(i => i.Delete);
+    /// <summary>Сколько из отмеченного в окне не видно: группа не поместилась или в ней слишком много копий.</summary>
+    public int UnseenToDelete => All.Count(i => i.Delete && !_visible.Contains(i));
+    /// <summary>Всё, у чего может измениться отметка: и то, чего в окне не видно.</summary>
+    internal IEnumerable<ReviewItem> All => groups.SelectMany(g => g.Items).Concat(outside);
+
+    /// <summary>Сообщения группы, которые видно в окне.</summary>
+    public List<ReviewItem> Shown(ReviewGroup g) => [.. g.Items.Where(_visible.Contains)];
+
+    /// <summary>Ещё не отмеченные дубли со своей подписью. Альбом берём целиком: он может лежать на двух страницах, а может и не поместиться в окно.</summary>
+    public List<ReviewItem> Captions(IEnumerable<ReviewGroup> of) =>
+        [.. of.SelectMany(Shown).Where(i => i.OwnCaption).SelectMany(i => i.Album.Count == 0 ? [i] : _albums[i.Album.Id]).Distinct().Where(i => !i.Delete)];
+
+    /// <summary>Снимает отметку. Вместе с ней снимаются отметки у частей того же альбома, которых в окне не видно: иначе человек о них не узнает.</summary>
+    public void Unmark(ReviewItem item)
+    {
+        item.Delete = false;
+        if (item.Album.Count == 0) return;
+        foreach (var i in _albums[item.Album.Id].Where(i => !_visible.Contains(i))) i.Delete = false;
+    }
 }
 
 public sealed partial class Engine
@@ -61,7 +84,7 @@ public sealed partial class Engine
         var rows = t.Rows.Where(r => t.Id(r, "ID дубля") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
         var all = rows.GroupBy(r => t.Id(r, "ID оригинала")).OrderBy(g => g.Any(r => Table.IsYes(t.Get(r, "Удалить"))) ? 0 : g.All(r => t.Get(r, "Подпись").StartsWith(Planned.Stays)) ? 2 : 1)
             .ThenBy(g => g.Key).ToList();   // сначала те, где есть что удалять, в конце те, где всё под защитой
-        var shown = Cfg.MaxGroups > 0 ? all.Take(Cfg.MaxGroups) : all;
+        var fit = Cfg.MaxGroups > 0 ? Math.Min(Cfg.MaxGroups, all.Count) : all.Count;
         // Альбом повторился целиком, если каждое его сообщение — дубль чего-то вне альбома, а помешала только подпись
         var (gids, kept) = (Store.InAlbums(chat.Id), LoadKept(chat.Id));
         var why = all.SelectMany(g => g).DistinctBy(r => t.Id(r, "ID дубля")).ToDictionary(r => t.Id(r, "ID дубля"), r => (Why: t.Get(r, "Подпись"), Orig: t.Id(r, "ID оригинала")));
@@ -80,12 +103,15 @@ public sealed partial class Engine
             return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, reason.StartsWith(Planned.Stays), r)
                 { Guarded = reason.StartsWith(Planned.Stays), Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
         }
-        var groups = shown.Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
+        var groups = all.Take(fit).Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
         [
             new(g.Key, t.Get(g.First(), "Ссылка на оригинал"), "", "", true, []),
             .. g.Select(Dup),
         ])).ToList();
-        return new(chat, false, t, groups, all.Count - groups.Count);
+        // Из не поместившихся групп нужны уже отмеченные и остальные части показанных альбомов
+        var albums = groups.SelectMany(g => g.Items).Where(i => i.Album.Count > 0).Select(i => i.Album.Id).ToHashSet();
+        var outside = all.Skip(fit).SelectMany(g => g).Select(Dup).Where(i => !i.Locked && (i.Delete || albums.Contains(i.Album.Id))).ToList();
+        return new(chat, false, t, groups, all.Count - fit, outside);
     }
 
     /// <summary>Похожие фото. null — их ещё не искали.</summary>
@@ -103,7 +129,7 @@ public sealed partial class Engine
                 return new ReviewItem(id, t.Get(r, "Ссылка"), Info(t, r), Planned.Stays + why, true, r) { Guarded = true };
             return new ReviewItem(id, t.Get(r, "Ссылка"), Info(t, r), auto ? "отметила программа" : "", false, r) { Delete = auto || Table.IsYes(t.Get(r, "Удалить")), Auto = auto };
         })])).ToList();
-        return new(chat, true, t, groups, 0);
+        return new(chat, true, t, groups, 0, []);
     }
 
     private static string Info(Table t, List<string> r) => string.Join(", ", ((string[])[t.Get(r, "Дата"), t.Get(r, "Размер, МБ") is "" or "0,00" ? "" : t.Get(r, "Размер, МБ") + " МБ", t.Get(r, "Имя файла")]).Where(s => s != ""));
@@ -127,7 +153,7 @@ public sealed partial class Engine
             return;
         }
         var kept = LoadKept(id);
-        foreach (var i in review.Groups.SelectMany(g => g.Items).Where(i => !i.Locked))
+        foreach (var i in review.All.Where(i => !i.Locked))
         {
             var was = Table.IsYes(t.Get(i.Row, "Удалить"));
             if (i.Delete) kept.Remove(i.Id);
