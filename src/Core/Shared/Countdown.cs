@@ -11,7 +11,7 @@ public static class Countdown
         // await using ждёт конца последнего вызова: отсчёт не перепишет то, что появится в строке состояния после паузы
         await using var tick = new Timer(_ =>
         {
-            var left = Math.Round(seconds - (Environment.TickCount64 - started) / 1000.0);
+            var left = Math.Ceiling(seconds - (Environment.TickCount64 - started) / 1000.0 - 0.1);   // запоздавший вызов не съест последнюю секунду
             if (left > 0) show(Fmt.Left(left));
         }, null, 1000, 1000);
         await delay(TimeSpan.FromSeconds(seconds), ct);
