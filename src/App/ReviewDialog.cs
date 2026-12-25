@@ -10,22 +10,22 @@ public static class ReviewDialog
     private const int MaxTiles = 60;   // у одной ссылки или картинки бывают сотни копий
 
     /// <summary>Загрузка картинок; в снимках экранов — поддельная.</summary>
-    public delegate Task Loader(IReadOnlyList<int> ids, Action<int, byte[]?, bool> show, CancellationToken ct);
+    public delegate Task Loader(IReadOnlyList<int> ids, Action<int, byte[]?, D.Picture> show, Action<string> note, CancellationToken ct);
 
     public static void Show(Window owner, Shell shell, D.Review review) =>
-        Build(owner, shell, review, (ids, show, ct) => shell.DedupEngine.Thumbs(review.Chat, ids, show, ct)).ShowDialog();
+        Build(owner, shell, review, (ids, show, note, ct) => shell.DedupEngine.Thumbs(review.Chat, ids, show, note, ct)).ShowDialog();
 
     public static Window Build(Window owner, Shell shell, D.Review review, Loader load)
     {
         Window w = null!;
-        var pictures = new Dictionary<int, (BitmapSource? Image, bool Gone)>();
+        var pictures = new Dictionary<int, (BitmapSource? Image, D.Picture Kind)>();
         var tiles = new Dictionary<int, Action>();
         var stop = new CancellationTokenSource();
         var (page, changed) = (0, false);
         var pages = Math.Max(1, (review.Groups.Count + PageSize - 1) / PageSize);
         var column = new StackPanel();
         var scroll = Ui.Scroll(column);
-        var (info, where) = (Ui.Text(""), Ui.Text(""));
+        var (info, where, waiting) = (Ui.Text(""), Ui.Text(""), Ui.Small(""));
         Button back = null!, next = null!;
 
         IEnumerable<D.ReviewGroup> OnPage() => review.Groups.Skip(page * PageSize).Take(PageSize);
@@ -107,7 +107,7 @@ public static class ReviewDialog
             {
                 if (!pictures.TryGetValue(i.Id, out var p)) return;
                 image.Source = p.Image;
-                none.Text = p.Image != null ? "" : p.Gone ? "уже удалено" : "без картинки";
+                none.Text = p.Image != null ? "" : p.Kind switch { D.Picture.Gone => "уже удалено", D.Picture.Small => "пока не загрузилась", _ => "без картинки" };
             }
             tiles[i.Id] = Picture;
             Picture();
@@ -116,19 +116,21 @@ public static class ReviewDialog
 
         async Task Load(CancellationToken ct)
         {
-            var ids = OnPage().SelectMany(Shown).Select(i => i.Id).Where(i => !pictures.ContainsKey(i)).ToList();
+            waiting.Text = "";
+            // Крошечное превью не в счёт: картинку получше попросим снова
+            var ids = OnPage().SelectMany(Shown).Select(i => i.Id).Where(i => !pictures.TryGetValue(i, out var p) || p.Kind == D.Picture.Small).ToList();
             if (ids.Count == 0) return;
             try
             {
-                await Task.Run(() => load(ids, (id, bytes, gone) =>
+                await Task.Run(() => load(ids, (id, bytes, kind) =>
                 {
                     var image = Decode(bytes);
                     w.Dispatcher.BeginInvoke(() =>
                     {
-                        pictures[id] = (image, gone);
+                        pictures[id] = (image, kind);
                         if (tiles.TryGetValue(id, out var show)) show();
                     });
-                }, ct), ct);
+                }, text => w.Dispatcher.BeginInvoke(() => { if (!ct.IsCancellationRequested) waiting.Text = text; }), ct), ct);
             }
             catch (OperationCanceledException) { }
             catch (Exception e) { shell.Dedup.Say($"Картинки не загрузились: {D.Errors.Text(e)}."); }
@@ -176,7 +178,7 @@ public static class ReviewDialog
             MarkRow("Отметить дубли со своей подписью:", Captions, "Дубли, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечается, только если он повторился целиком."),
             MarkRow("Отметить части альбомов:", Parts, "Дубли из альбомов, которые повторились не целиком.\nПосле удаления от такого альбома останутся только неповторившиеся сообщения.")));
         var body = new DockPanel();
-        foreach (var (e, d) in ((FrameworkElement, Dock)[])[(hint.With(bottom: 10), Dock.Top), (info.With(top: 4), Dock.Bottom), (bar, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }
+        foreach (var (e, d) in ((FrameworkElement, Dock)[])[(hint.With(bottom: 10), Dock.Top), (info.With(top: 4), Dock.Bottom), (waiting.With(top: 4), Dock.Bottom), (bar, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }
         body.Children.Add(scroll);
 
         bool Save()

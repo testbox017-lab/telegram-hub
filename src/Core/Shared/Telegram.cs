@@ -201,6 +201,10 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
 
     public Task<long> SelfId() => Task.FromResult(Client.UserId);
 
+    /// <summary>Файлы библиотека качает через отдельное подключение, а FloodRetryThreshold на него не переносит: оно молча ждало бы
+    /// и повторяло запрос без конца, занимая очередь, даже когда картинка уже не нужна.</summary>
+    private async Task FilesFrom(int dc) => (await Client.GetClientForDC(-dc)).FloodRetryThreshold = 0;
+
     public async Task<byte[]?> Thumb(Message m)
     {
         using var s = new MemoryStream();
@@ -209,11 +213,13 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
             case MessageMediaPhoto { photo: Photo p }:
                 var size = (p.sizes ?? []).Where(x => x is PhotoSize or PhotoSizeProgressive).MinBy(x => Math.Abs(Math.Max(x.Width, x.Height) - 320));
                 if (size == null) return null;
+                await FilesFrom(p.dc_id);
                 await Client.DownloadFileAsync(p, s, size);
                 break;
             case MessageMediaDocument { document: Document d }:
                 var thumb = (d.thumbs ?? []).Where(x => x is PhotoSize or PhotoSizeProgressive).MinBy(x => Math.Abs(Math.Max(x.Width, x.Height) - 320));
                 if (thumb == null) return null;
+                await FilesFrom(d.dc_id);
                 await Client.DownloadFileAsync(d, s, thumb);
                 break;
             default: return null;

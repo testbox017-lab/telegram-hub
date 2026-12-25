@@ -78,7 +78,9 @@ public sealed class FakeTelegram : ITelegram
     public Task<long?> ResolveId(string username) { Resolves++; return Task.FromResult<long?>(username == "author" ? 42 : null); }
     public Task<Chat?> CreateChannel(string title, string about) { var c = new Chat(900, ChatKind.Channel, title, 1); Known[900] = c; return Task.FromResult<Chat?>(c); }
     public Task<ChatList> LoadChats() => Task.FromResult(new ChatList { Chats = [.. Known.Values.Select(c => new SavedChat(c.Id, c.Title, c.KindName, c.RawId, c.AccessHash))] });
-    public Task<byte[]?> Thumb(Message message) => Task.FromResult<byte[]?>(null);
+    public Func<int, byte[]?>? OnThumb;
+    public int Thumbs;
+    public Task<byte[]?> Thumb(Message message) { Thumbs++; return Task.FromResult(OnThumb?.Invoke(message.id)); }
 }
 
 public static class Make

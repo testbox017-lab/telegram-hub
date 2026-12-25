@@ -162,12 +162,12 @@ internal static class Shots
     }
 
     /// <summary>Нарисованные «фотографии»: у одинаковых дублей одна и та же картинка.</summary>
-    private static Task Pictures(IReadOnlyList<int> ids, Action<int, byte[]?, bool> show, CancellationToken ct)
+    private static Task Pictures(IReadOnlyList<int> ids, Action<int, byte[]?, D.Picture> show, Action<string> note, CancellationToken ct)
     {
         foreach (var id in ids)
         {
             var group = id >= 70000 ? (id - 70000) / 2 : id >= 50000 ? (id - 50000) / 3 : (id - 1000) / 10;
-            if (group % 6 == 5) { show(id, null, group % 12 == 5); continue; }
+            if (group % 6 == 5) { show(id, null, group % 12 == 5 ? D.Picture.Gone : D.Picture.Full); continue; }
             const int W = 320, H = 240;
             var (r, px) = (new Random(group + 7), new byte[W * H * 3]);
             var (a, b, hill) = (new byte[3], new byte[3], r.Next(90, 180));
@@ -180,8 +180,9 @@ internal static class Shots
             var png = new PngBitmapEncoder { Frames = { BitmapFrame.Create(BitmapSource.Create(W, H, 96, 96, PixelFormats.Bgr24, null, px, W * 3)) } };
             using var m = new MemoryStream();
             png.Save(m);
-            show(id, m.ToArray(), false);
+            show(id, m.ToArray(), D.Picture.Full);
         }
+        note("Telegram просит подождать, картинки продолжат загружаться через 9 с");
         return Task.CompletedTask;
     }
 
