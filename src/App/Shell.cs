@@ -46,7 +46,7 @@ public sealed class Shell
     public Shell(string dir, AppSettings cfg, F.Chat src, F.Chat dst, D.Chat group) : this(dir, new(Path.Combine(dir, "telegram.log")), new(Path.Combine(dir, "settings.json"), s => s, s => s), cfg)
     {
         (Src, Dst, Group, Ready) = (src, dst, group, true);
-        Window.Refresh();
+        Window.EndJob(Topic.Common);
     }
 
     private Shell(string dir, LogFile log, SettingsStore store, AppSettings? cfg)

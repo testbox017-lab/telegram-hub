@@ -6,7 +6,7 @@ namespace Hub.App;
 /// <summary>Общий журнал: время, вкладка, текст. Можно оставить строки одной вкладки.</summary>
 public sealed class Journal : DockPanel
 {
-    private const int MaxLines = 1000;
+    private const int MaxLines = 400;   // всё остальное в файле журнала; больше строк заметно тормозят окно
     private sealed record Line(DateTime At, Topic Topic, string Text);
     private readonly Queue<Line> _lines = new();
     private readonly RichTextBox _box = new()
@@ -35,7 +35,7 @@ public sealed class Journal : DockPanel
         SetDock(head, Dock.Top);
         Children.Add(head);
         Children.Add(_box);
-        _box.Document = new() { PagePadding = new(0) };
+        _box.Document = new() { PagePadding = new(0), FontFamily = FontFamily, TextAlignment = TextAlignment.Left };
         _box.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
         {
             // Прокрутил человек — запоминаем, где он; изменился размер окна или текста — остаёмся в конце, если были там
@@ -47,7 +47,7 @@ public sealed class Journal : DockPanel
     public double TextSize
     {
         get => _box.FontSize;
-        set { if (_box.FontSize != value) { _box.FontSize = value; Rebuild(); } }
+        set { if (_box.Document.FontSize != value) { (_box.FontSize, _box.Document.FontSize) = (value, value); Rebuild(); } }
     }
 
     public void Add(Topic topic, string text)
@@ -86,24 +86,22 @@ public sealed class Journal : DockPanel
         ToLastLine();
     }
 
-    /// <summary>Строка — таблица из трёх столбцов: длинный текст переносится под себя, а выделение и копирование работают как обычно.</summary>
-    private Table Row(Line l)
+    /// <summary>Время и вкладка стоят своими столбцами слева, длинный текст переносится под себя.</summary>
+    private Paragraph Row(Line l)
     {
-        static TableCell Cell(string text, string? brush)
+        var em = _box.Document.FontSize;
+        TextBlock Mark(string text, double width, string brush)
         {
-            var p = new Paragraph(new Run(text)) { Margin = new(0) };
-            if (brush != null) p.SetResourceReference(TextElement.ForegroundProperty, brush);
-            return new TableCell(p) { Padding = new(0, 1, 0, 1) };
+            var t = Ui.Text(text, em, brush: brush);
+            (t.Width, t.TextWrapping) = (width, TextWrapping.NoWrap);
+            return t;
         }
-        var t = new Table { CellSpacing = 0, Margin = new(0) };
-        var em = _box.FontSize;
-        foreach (var width in (GridLength[])[new(em * 3.3), new(em * 6.4), new(1, GridUnitType.Star)]) t.Columns.Add(new() { Width = width });
-        t.RowGroups.Add(new() { Rows = { new() { Cells =
+        var (time, topic) = (em * 3.3, em * 6.4);
+        var marks = new StackPanel { Orientation = Orientation.Horizontal, Children =
         {
-            Cell($"{l.At:HH:mm}", "TextFillColorTertiaryBrush"),
-            Cell(l.Topic.Title(), l.Topic switch { Topic.Forward => "AccentTextFillColorPrimaryBrush", Topic.Dedup => "SystemFillColorCautionBrush", _ => "TextFillColorTertiaryBrush" }),
-            Cell(l.Text, null),
-        } } } });
-        return t;
+            Mark($"{l.At:HH:mm}", time, "TextFillColorTertiaryBrush"),
+            Mark(l.Topic.Title(), topic, l.Topic switch { Topic.Forward => "AccentTextFillColorPrimaryBrush", Topic.Dedup => "SystemFillColorCautionBrush", _ => "TextFillColorTertiaryBrush" }),
+        } };
+        return new(new InlineUIContainer(marks) { BaselineAlignment = BaselineAlignment.TextBottom }) { Margin = new(time + topic, 1, 0, 1), TextIndent = -(time + topic), Inlines = { new Run(l.Text) } };
     }
 }
