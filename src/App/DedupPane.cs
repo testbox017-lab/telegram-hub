@@ -29,7 +29,7 @@ public sealed class DedupPane : Pane
                 M(_needChat, "Найти похожие фото", () => Shell.WithGroup("Поиск похожих…", (c, ct) => Shell.DedupEngine.FindSimilar(c, ct), ok => { if (ok && Shell.DedupEngine.ReviewSimilar(Shell.Group!) is { Groups.Count: > 0 } && Window.IsVisible) Look(true); })),
                 _lookSimilar, _deleteSimilar,
                 new Separator(),
-                M(_needChat, "Вернуть из корзины…", Restore), M(null, "Сводка удалённого", Summary), _openReport, M(null, "Открыть файл журнала", Shell.Window.OpenLog),
+                M(_needChat, "Вернуть из корзины…", Restore), M(null, "Сводка удалённого", Summary), _openReport, M(null, "Открыть файл журнала", () => Shell.Window.OpenLog()),
             ]);
     }
 

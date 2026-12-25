@@ -36,7 +36,7 @@ public sealed class ForwardPane : Pane
                 M(_oneChat, "Переслать только часть…", Part, "Переслать только указанное число сообщений"),
                 _resend,
                 M(_oneChat, "Начать заново…", Reset, "Забыть прогресс и пересылать с самого старого сообщения"),
-                new Separator(), _learn, M(null, "Открыть файл журнала", Shell.Window.OpenLog),
+                new Separator(), _learn, M(null, "Открыть файл журнала", () => Shell.Window.OpenLog()),
             ]);
     }
 
