@@ -11,6 +11,10 @@ public sealed partial class Engine
 
     /// <summary>Идёт пауза между проверками: значок в трее стоит.</summary>
     public bool Resting { get; private set; }
+    private long _rested;
+    private double _restFor = 1;
+    /// <summary>Какая часть ожидания до следующей проверки прошла; null — сейчас не ждём.</summary>
+    public double? CheckPart => Resting ? Math.Clamp((Environment.TickCount64 - _rested) / 1000.0 / _restFor, 0.01, 1) : null;
 
     /// <summary>Наблюдение удаляет дубли; false и тогда, когда стоп-кран перевёл его в «только журнал».</summary>
     public bool WatchDeletes { get; private set; }
@@ -128,7 +132,7 @@ public sealed partial class Engine
                 if (Environment.TickCount64 - told >= 3_600_000) { Say($"За {Fmt.Duration((Environment.TickCount64 - started) / 1000.0)}: {Counts()}."); told = Environment.TickCount64; }
                 _out.Progress(null, $"Наблюдаю. {Counts()}");
                 WatchDeletes = n.Delete;
-                Resting = true;
+                (_rested, _restFor, Resting) = (Environment.TickCount64, Math.Max(wait, 1), true);
                 try { await Delay(TimeSpan.FromSeconds(wait), ct); }
                 finally { Resting = false; }
             }

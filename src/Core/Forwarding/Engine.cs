@@ -33,6 +33,9 @@ public sealed partial class Engine
     public bool Resting { get; private set; }
     /// <summary>Живой режим всё проверил и ждёт следующей проверки: удобное время, чтобы обновить программу.</summary>
     public bool BetweenChecks { get; private set; }
+    private long _checked;
+    /// <summary>Какая часть ожидания до следующей проверки прошла; null — сейчас не ждём.</summary>
+    public double? CheckPart => BetweenChecks ? Math.Clamp((Environment.TickCount64 - _checked) / 1000.0 / Math.Max(10, Cfg.LiveInterval), 0.01, 1) : null;
     /// <summary>Пауза. В тестах — мгновенная.</summary>
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 

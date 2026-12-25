@@ -73,11 +73,11 @@ public sealed class Shell
     public void Log(Topic topic, string text) => _log.Write($"[{topic.Title()}] {text}");
     public void TellIfHidden(string text) { if (!Window.IsVisible) _tray?.Say(text); }
 
-    public void Status(Topic topic, double? fraction, string text)
-    {
-        Window.SetStatus(topic, fraction, text);
-        if (text != "") _tray?.Tip(text);
-    }
+    /// <summary>Что показать на значке в трее. Между проверками живого режима и наблюдения — отсчёт до следующей.</summary>
+    public TrayState TrayState => new(
+        Forward.Running ? ForwardEngine.CheckPart ?? Forward.Part : null,
+        Dedup.Running ? DedupEngine.CheckPart ?? Dedup.Part : null,
+        Dedup.Running && DedupEngine.Deleting, Window.Found, !Ready && !Common.Running);
 
     // ---------------------------------------------------------------- запуск
 

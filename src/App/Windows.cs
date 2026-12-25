@@ -155,10 +155,11 @@ public sealed class Tray : IDisposable
 {
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ToolStripItem _forward, _dedup;
-    private readonly System.Drawing.Icon _still = Load("icon");
-    private readonly System.Drawing.Icon[] _moving = [.. Enumerable.Range(0, 8).Select(i => Load($"busy{i}"))];
-    private readonly System.Windows.Threading.DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    public static readonly TimeSpan Step = TimeSpan.FromMilliseconds(150);
+    private readonly System.Windows.Threading.DispatcherTimer _timer = new() { Interval = Step };
     private int _frame;
+    private IntPtr _handle;
+    private (TrayStyle, TrayState, int)? _shown;
 
     public Tray(Shell shell)
     {
@@ -169,30 +170,53 @@ public sealed class Tray : IDisposable
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Выход", null, (_, _) => shell.Quit());
         menu.Opening += (_, _) => (_forward.Enabled, _dedup.Enabled) = (shell.Forward.Running, shell.Dedup.Running);
-        _icon = new() { Icon = _still, Text = Program.Title, ContextMenuStrip = menu, Visible = true };
+        _icon = new() { Text = Program.Title, ContextMenuStrip = menu };
+        Show(shell);
+        _icon.Visible = true;
         _icon.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) shell.ShowWindow(); };
         _icon.BalloonTipClicked += (_, _) => shell.ShowWindow();
-        _timer.Tick += (_, _) =>
-        {
-            var next = shell.Working ? _moving[_frame++ % _moving.Length] : _still;
-            if (_icon.Icon != next) _icon.Icon = next;
-        };
+        _timer.Tick += (_, _) => Show(shell);
         _timer.Start();
     }
 
-    private static System.Drawing.Icon Load(string name)
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr handle);
+
+    private void Show(Shell shell)
     {
-        using var s = Application.GetResourceStream(new Uri($"pack://application:,,,/TelegramHub;component/{name}.ico")).Stream;
-        return new(s, Forms.SystemInformation.SmallIconSize);
+        // Движется, только пока идёт работа; в паузах меняется лишь отсчёт. Нужен вход — мигает
+        var state = shell.TrayState;
+        Tip(shell, state);
+        if (shell.Working || state.Attention) _frame = (_frame + 1) % TrayArt.Loop;
+        else if (!state.Busy) _frame = 0;
+        static double? Rough(double? part) => part is { } p ? Math.Ceiling(p * 48) / 48 : null;   // мельче на значке не видно
+        var next = (shell.Cfg.TrayStyle, state with { Forward = Rough(state.Forward), Dedup = Rough(state.Dedup) }, _frame);
+        if (_shown == next) return;
+        _shown = next;
+        using var picture = TrayArt.Draw(next.TrayStyle, next.Item2, _frame, Forms.SystemInformation.SmallIconSize.Width);
+        var old = _handle;
+        _handle = picture.GetHicon();
+        _icon.Icon = System.Drawing.Icon.FromHandle(_handle);
+        if (old != 0) DestroyIcon(old);
     }
 
+    /// <summary>Подсказка: чем занята каждая вкладка.</summary>
+    private void Tip(Shell shell, TrayState state)
+    {
+        var busy = new[] { shell.Common, shell.Forward, shell.Dedup }.Where(l => l.Running).ToList();
+        var text = busy.Count > 0 ? string.Join("\n", busy.Select(l => Cut(l.Topic == Topic.Common ? l.Note : $"{l.Topic.Title()}: {l.Note}", 124 / busy.Count)))
+            : state.Attention ? "Нужен вход в Telegram" : state.Found > 0 ? $"Дубли ждут просмотра: {state.Found}" : "Готово к работе";
+        if (_icon.Text != text) _icon.Text = text;
+    }
+
+    private static string Cut(string s, int max) => s.Length > max ? s[..(max - 1)] + "…" : s;
+
     public void Say(string text) => _icon.ShowBalloonTip(8000, Program.Title, text.Length > 250 ? text[..249] + "…" : text, Forms.ToolTipIcon.None);
-    public void Tip(string text) => _icon.Text = text.Length > 120 ? text[..119] + "…" : text;
 
     public void Dispose()
     {
         _timer.Stop();
         _icon.Visible = false;
         _icon.Dispose();
+        DestroyIcon(_handle);
     }
 }

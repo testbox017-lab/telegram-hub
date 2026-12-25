@@ -371,7 +371,7 @@ public class BatchTests : EngineTest
         {
             Delay = (t, ct) =>
             {
-                if (t.TotalSeconds == 60) Assert.True(e.Resting && e.BetweenChecks);
+                if (t.TotalSeconds == 60) Assert.True(e.Resting && e.BetweenChecks && e.CheckPart is > 0 and <= 1);
                 if (t.TotalSeconds == 60 && ++passes == 1) Tg.Histories[1].Add(Msg(2, "новое"));
                 if (passes == 3) stop.Cancel();
                 ct.ThrowIfCancellationRequested();
@@ -379,7 +379,7 @@ public class BatchTests : EngineTest
             },
         };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => e.Live(Dst, stop.Token, Src));
-        Assert.False(e.Resting);
+        Assert.False(e.Resting || e.CheckPart != null);
         Assert.Equal("1 | 2", Show(Tg.Forwarded()));
     }
 }

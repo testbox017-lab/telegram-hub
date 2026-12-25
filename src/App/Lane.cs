@@ -20,6 +20,9 @@ public sealed class Lane(Shell shell, Topic topic) : F.IOutput, D.IOutput
     public bool Busy => Running || (topic == Topic.Common ? shell.Forward.Running || shell.Dedup.Running : shell.Common.Running);
     /// <summary>Последнее сказанное, даже если в журнале оно ещё не показалось.</summary>
     public string LastLine { get; private set; } = "";
+    /// <summary>Сделанная часть работы (0 — неизвестна) и строка состояния: их показывает значок в трее.</summary>
+    public double Part { get; private set; }
+    public string Note { get; private set; } = "";
 
     /// <summary>Запускает действие в фоне. done вызывается в потоке окна. false — занято, ничего не запущено.</summary>
     public bool Run(string name, Func<CancellationToken, Task> job, Action<bool>? done = null)
@@ -27,7 +30,8 @@ public sealed class Lane(Shell shell, Topic topic) : F.IOutput, D.IOutput
         if (Busy || shell.Quitting) return false;
         var stop = _stop = new();
         shell.Window.Refresh();
-        shell.Status(topic, null, name);
+        (Part, Note) = (0, name);
+        shell.Window.SetStatus(topic, null, name);
         Job = Go();
         return true;
 
@@ -80,5 +84,10 @@ public sealed class Lane(Shell shell, Topic topic) : F.IOutput, D.IOutput
     public void Progress(double? fraction, string note) => Status(fraction, note);
     public void KeepAwake(bool on) => shell.Window.Post(() => Sleep.Prevent(on));
 
-    private void Status(double? fraction, string text) => shell.Window.Post(() => { if (Running) shell.Status(topic, fraction, text); });
+    private void Status(double? fraction, string text) => shell.Window.Post(() =>
+    {
+        if (!Running) return;
+        (Part, Note) = (fraction ?? Part, text == "" ? Note : text);
+        shell.Window.SetStatus(topic, fraction, text);
+    });
 }

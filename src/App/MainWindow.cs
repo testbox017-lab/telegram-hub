@@ -103,6 +103,9 @@ public sealed class MainWindow : Window
 
     // ---------------------------------------------------------------- состояние
 
+    /// <summary>Сколько дублей отмечено к удалению.</summary>
+    public int Found => _dedup.Found;
+
     public void Refresh()
     {
         static Visibility If(bool on) => on ? Visibility.Visible : Visibility.Collapsed;

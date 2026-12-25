@@ -220,7 +220,16 @@ public static class SettingsDialog
             if (shell.NewVersion != null && shell.UpdateWanted) checkedInfo.Text += "\nПока открыты настройки, она не установится.";
             check.IsEnabled = true;
         });
-        var update = Ui.Column(Ui.Field("Размер шрифта журнала (10–30)", font), Ui.Head("Обновление"), Ui.Text($"Установлена версия {Program.Version}.").With(bottom: 8), autoUpdate, Ui.Row(check).With(top: 10), checkedInfo.With(top: 2));
+        var icons = TrayArt.Styles.Select(s =>
+        {
+            var r = Radio("tray", s.Name, common.TrayStyle == s.Style, s.Note);
+            ((Panel)r.Content).Children.Add(new TraySamples(s.Style));
+            r.Tag = s.Style;
+            return r;
+        }).ToList();
+        var update = Ui.Column(Ui.Field("Размер шрифта журнала (10–30)", font),
+            Ui.Head("Значок в трее"), Ui.Small("Образцы слева направо: " + string.Join(", ", TrayArt.Samples.Select(s => s.Name)) + ".").With(bottom: 4), Ui.Column(icons),
+            Ui.Head("Обновление"), Ui.Text($"Установлена версия {Program.Version}.").With(bottom: 8), autoUpdate, Ui.Row(check).With(top: 10), checkedInfo.With(top: 2));
 
         // Аккаунт
         Button Leave(string text, Action then) => Ui.Button(text, () =>
@@ -277,6 +286,7 @@ public static class SettingsDialog
                 foreach (var change in schedule)
                     if (change() is (false, var why)) throw new IOException("Планировщик Windows не принял задачу: " + why);
                 (common.LogFontSize, common.AutoUpdate) = (size, autoUpdate.IsChecked == true);
+                common.TrayStyle = icons.First(r => r.IsChecked == true).Tag is TrayStyle style ? style : default;
                 shell.Apply(forwardFree ? f : null, dedupFree ? d : null);
                 Autorun.AtLogon = shell.Cfg.Forward.AtLogon || shell.Cfg.Dedup.WatchAtLogon;
                 return true;

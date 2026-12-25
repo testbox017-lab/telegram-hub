@@ -4,7 +4,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>Hub.App</RootNamespace>
     <AssemblyName>TelegramHub</AssemblyName>
-    <Version>1.0.1</Version>
+    <Version>1.1.0</Version>
     <Product>Telegram: пересылка и дубликаты</Product>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>   <!-- только ради значка в трее (NotifyIcon) -->
@@ -23,7 +23,7 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
-    <Resource Include="icon.ico;busy*.ico" />
+    <Resource Include="icon.ico" />
     <!-- одинаковые имена у WPF и WinForms: WinForms — только полным именем -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />

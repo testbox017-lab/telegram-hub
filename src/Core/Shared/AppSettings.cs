@@ -4,6 +4,9 @@ using System.Text.Json.Serialization;
 
 namespace Hub;
 
+/// <summary>Значок в трее: кольцо хода, меняется весь, два столбика, метка в углу.</summary>
+public enum TrayStyle { Ring, Whole, Bars, Badge }
+
 /// <summary>Всё, что хранится в settings.json: общее и по вкладкам.</summary>
 public sealed class AppSettings
 {
@@ -15,6 +18,8 @@ public sealed class AppSettings
     public double LogFontSize { get; set; } = 14;
     /// <summary>Ставить новые версии без вопроса.</summary>
     public bool AutoUpdate { get; set; } = true;
+    /// <summary>Каким значком показывать работу в трее.</summary>
+    public TrayStyle TrayStyle { get; set; } = TrayStyle.Ring;
     public bool TrayHintShown { get; set; }
     /// <summary>Открыта вкладка «Дубликаты».</summary>
     public bool DedupTab { get; set; }

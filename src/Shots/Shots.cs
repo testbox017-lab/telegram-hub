@@ -115,6 +115,8 @@ internal static class Shots
         await Take(TextDialog.Build(main, "Сводка удалённого", D.Stats.Summary(data, group.Id, group.Title, DateTime.Now)), dir, prefix + "8-summary");
         for (var i = 0; i < SettingsDialog.Pages.Length; i++) await Take(Open(main, shell, i), dir, $"{prefix}9-settings{i + 1:00}");
 
+        await Take(TraySheet(main), dir, prefix + "tray");
+
         // Полный журнал не должен тормозить окно
         async Task Time(string what, Action act)
         {
@@ -131,6 +133,20 @@ internal static class Shots
         }
         await Take(main, dir, prefix + "1-long-journal", close: false);
         main.Hide();
+    }
+
+    /// <summary>Все значки трея: каждое состояние крупно и в настоящих размерах; справа числа и работа без известного конца.</summary>
+    private static Window TraySheet(Window owner)
+    {
+        var rows = Ui.Column();
+        TrayState[] more = [new(0), new(0, 0.5), new(0.3, 0.6, true), new(Found: 545), new(Found: 5200)];
+        foreach (var (style, name, _) in TrayArt.Styles)
+        {
+            rows.Children.Add(Ui.Text(name));
+            foreach (var size in (int[])[48, 24, 16])
+                rows.Children.Add(Ui.Row(TrayArt.Samples.Select(s => s.At(9)).Concat(more).Select(s => new Image { Source = TrayArt.Picture(style, s, 9, size), Width = size, Height = size, Margin = new(6 + (48 - size) / 2, 3, 6 + (48 - size) / 2, 3) })));
+        }
+        return Ui.Dialog(owner, "Значки", 800, double.NaN, rows);
     }
 
     /// <summary>Настройки на странице с этим номером.</summary>

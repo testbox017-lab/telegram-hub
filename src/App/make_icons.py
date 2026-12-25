@@ -1,4 +1,4 @@
-# Рисует значки программы: стрелка (пересылка) над двумя карточками (дубликаты), icon.ico; во время работы стрелка едет (busy0-7.ico).
+# Рисует значок программы icon.ico: стрелка (пересылка) над двумя карточками (дубликаты). Значки в трее рисует сама программа (TrayArt.cs).
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
@@ -8,12 +8,12 @@ SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
 BLUE, WHITE, PALE = (42, 127, 212), (255, 255, 255), (150, 200, 245)
 
 
-def draw(small, shift=0):
+def draw(small):
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     d.rounded_rectangle((0, 0, S - 1, S - 1), 220, fill=BLUE)
     w = 110 if small else 84
-    x, y = 150 + shift, 300
+    x, y = 150, 300
     d.rounded_rectangle((x, y - w // 2, x + 520, y + w // 2), w // 2, fill=WHITE)      # стрелка
     d.line([(x + 370, y - 165), (x + 540, y), (x + 370, y + 165)], fill=WHITE, width=w, joint="curve")
     for px, py in ((x + 370, y - 165), (x + 370, y + 165)):
@@ -24,12 +24,5 @@ def draw(small, shift=0):
     return im
 
 
-def save(name, busy=None):
-    shift = 0 if busy is None else round((-1 + 2 * (busy if busy <= 4 else 8 - busy) / 4) * 95)
-    pics = [draw(n <= 24, shift).resize((n, n), Image.LANCZOS) for n in SIZES if busy is None or n <= 48]
-    pics[-1].save(OUT / name, append_images=pics[:-1], sizes=[p.size for p in pics])
-
-
-save("icon.ico")
-for i in range(8):
-    save(f"busy{i}.ico", i)
+pics = [draw(n <= 24).resize((n, n), Image.LANCZOS) for n in SIZES]
+pics[-1].save(OUT / "icon.ico", append_images=pics[:-1], sizes=[p.size for p in pics])

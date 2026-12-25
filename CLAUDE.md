@@ -34,4 +34,4 @@ SDK на ПК нет: всё собирает GitHub Actions (`.github/workflows
 ## Выпуск
 Поднять `<Version>`, загрузить в `main`, дождаться успешной сборки, затем запустить её вручную (Actions, «Сборка», Run workflow): `gh api -X POST repos/testbox017-lab/telegram-hub/actions/workflows/build.yml/dispatches -f ref=main`. Когда проверки прошли, задание `release` (`src/release.sh`) кладёт `.exe` и `update.json` в ветку `updates`, оттуда программа обновляется сама. Работает, только пока хранилище открыто всем. Кто может писать в эту ветку, тот запускает код на ПК.
 
-Значки рисует `src/App/make_icons.py` (нужен Pillow).
+Значок программы рисует `src/App/make_icons.py` (нужен Pillow), значки в трее рисует сама программа: `TrayArt.cs`, вариант выбирают в настройках (`TrayStyle`).

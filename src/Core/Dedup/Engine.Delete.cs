@@ -156,6 +156,7 @@ public sealed partial class Engine
 
         using var changes = await Gate.Exclusive(ct, () => _out.Progress(null, "Жду, пока отправится порция пересылки…"));
         var (done, fails, began) = (new List<int>(), 0, Environment.TickCount64);
+        Deleting = true;
         try
         {
             foreach (var part in ids.Chunk(Batch))
@@ -179,12 +180,16 @@ public sealed partial class Engine
         }
         finally
         {
+            Deleting = false;
             // И при «Стоп», и при ошибке: удалённое отмечаем, чтобы потом просто продолжить
             if (done.Count > 0) { Store.Forget(chat.Id, done); onDone(done); }
             Say($"Удалено сообщений: {done.Count}{(done.Count < ids.Count ? $" из {ids.Count}" : "")}.");
         }
         return done.Count;
     }
+
+    /// <summary>Прямо сейчас удаляются сообщения.</summary>
+    public bool Deleting { get; private set; }
 
     /// <summary>Одна пачка: удаление и запись в список удалённого.</summary>
     private async Task DeleteBatch(Chat chat, int[] ids, Dictionary<int, MessageBase?> known, IReadOnlyDictionary<int, int> origOf, Chat origChat,

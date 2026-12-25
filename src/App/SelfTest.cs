@@ -52,6 +52,12 @@ public static class SelfTest
             using var c = new WTelegram.Client(w => w switch { "api_id" => "1", "api_hash" => new string('0', 32), "session_pathname" => Path.Combine(dir, "t.session"), _ => null });
             Must(c.User == null);
         });
+        Step("значки в трее", () =>
+        {
+            foreach (var (style, _, _) in TrayArt.Styles)
+                foreach (var (_, at) in TrayArt.Samples)
+                    for (var f = 0; f < TrayArt.Loop; f++) TrayArt.Draw(style, at(f), f, 16).Dispose();
+        });
         Step("окно", () => { Program.NewApp(); Must(new Shell(dir, new(Path.Combine(dir, "t.log"))).Window.Content != null); });
         try { Directory.Delete(dir, true); } catch (IOException) { }
         File.WriteAllText(report, o.ToString());
