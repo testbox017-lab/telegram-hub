@@ -35,7 +35,7 @@ public sealed class Journal : DockPanel
         SetDock(head, Dock.Top);
         Children.Add(head);
         Children.Add(_box);
-        _box.Document = new() { PagePadding = new(0), FontFamily = FontFamily, TextAlignment = TextAlignment.Left };
+        _box.Document = new() { PagePadding = new(0), FontFamily = new("Segoe UI"), TextAlignment = TextAlignment.Left };
         _box.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
         {
             // Прокрутил человек — запоминаем, где он; изменился размер окна или текста — остаёмся в конце, если были там
