@@ -91,6 +91,9 @@ public static class Fmt
         var s = (long)Math.Max(0, seconds);
         return s < 60 ? $"{s} с" : s < 3600 ? $"{s / 60} мин {s % 60:00} с" : $"{s / 3600} ч {s % 3600 / 60:00} мин";
     }
+
+    /// <summary>Для обратного отсчёта: секунды видны и тогда, когда ждать часы.</summary>
+    public static string Left(double seconds) => seconds < 3600 ? Duration(seconds) : $"{Duration(seconds)} {(long)seconds % 60:00} с";
 }
 
 /// <summary>Блокировка одного байта файла: так же, как forwarder.lock и dedup.lock в прежних программах, поэтому программы видят друг друга.</summary>

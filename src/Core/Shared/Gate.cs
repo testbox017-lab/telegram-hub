@@ -33,7 +33,7 @@ public sealed class Gate(Func<TimeSpan, CancellationToken, Task>? delay = null)
             var left = Interlocked.Read(ref _until) - Environment.TickCount64;
             if (left <= 0) return new(new Release(_turn), _connection);
             _turn.Release();
-            wait?.Invoke(Fmt.Duration(left / 1000.0));
+            wait?.Invoke(Fmt.Left(left / 1000.0));
             await _delay(TimeSpan.FromMilliseconds(Math.Min(left, 1000)), ct);
         }
     }

@@ -93,6 +93,7 @@ public sealed class CheckTests : EngineTest
         var left = new List<string>();
         await Countdown.Wait(2.6, left.Add, Task.Delay, None);
         Assert.Equal(["2 с", "1 с"], left.Skip(1));
+        Assert.Equal(["59 с", "5 мин 07 с", "1 ч 01 мин 01 с", "26 ч 00 мин 00 с"], new double[] { 59, 307, 3661, 93600 }.Select(Fmt.Left));
     }
 
     [Fact]
