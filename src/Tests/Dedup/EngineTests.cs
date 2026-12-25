@@ -82,6 +82,20 @@ public sealed class CheckTests : EngineTest
     }
 
     [Fact]
+    public async Task FloodPauseCountsDown()
+    {
+        Put(Group, Msg(1, media: Video(10)));
+        Tg.OnHistory = n => { if (n == 1) throw FakeTelegram.Error("FLOOD_WAIT_X", 420, 31); };
+        await New().Check(Group, false, None);
+        Assert.Contains("Telegram ограничил частоту запросов, продолжу через 32 с", Out.Notes);
+        Assert.Contains("Продолжаю…", Out.Notes);
+
+        var left = new List<string>();
+        await Countdown.Wait(2.6, left.Add, Task.Delay, None);
+        Assert.Equal(["2 с", "1 с"], left.Skip(1));
+    }
+
+    [Fact]
     public async Task UnknownAuthorStopsDeletion()
     {
         Cfg.ProtectAuthors = ["@nobody"];

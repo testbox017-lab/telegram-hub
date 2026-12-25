@@ -110,9 +110,10 @@ public static class Make
 public sealed class Output : IOutput
 {
     public List<string> Lines = [];
+    public List<string> Notes = [];
     public int Awake;
     public void Say(string text) { lock (Lines) Lines.Add(text); }
-    public void Progress(double? fraction, string note) { if (fraction is { } f) Assert.InRange(f, 0, 1); }
+    public void Progress(double? fraction, string note) { if (fraction is { } f) Assert.InRange(f, 0, 1); lock (Notes) Notes.Add(note); }
     public void KeepAwake(bool on) => Awake += on ? 1 : -1;
     public string All => string.Join("\n", Lines);
 }

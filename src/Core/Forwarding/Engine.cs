@@ -60,16 +60,8 @@ public sealed partial class Engine
     /// <summary>Пауза с обратным отсчётом: show раз в секунду получает, сколько осталось.</summary>
     private async Task Wait(double seconds, Action<string> show, CancellationToken ct)
     {
-        show(Fmt.Duration(seconds));
-        var started = Environment.TickCount64;
-        // await using ждёт конца последнего вызова: отсчёт не перепишет то, что появится в строке состояния после паузы
-        await using var tick = new Timer(_ =>
-        {
-            var left = Math.Round(seconds - (Environment.TickCount64 - started) / 1000.0);
-            if (left > 0) show(Fmt.Duration(left));
-        }, null, 1000, 1000);
         Resting = true;
-        try { await Delay(TimeSpan.FromSeconds(seconds), ct); }
+        try { await Countdown.Wait(seconds, show, Delay, ct); }
         finally { Resting = false; }
     }
 
@@ -125,6 +117,7 @@ public sealed partial class Engine
                     Say($"Telegram просит подождать {Fmt.Duration(wait)} (защита от флуда), жду…");
                     await Wait(wait, left => _out.Status($"Жду ещё {left}: так попросил Telegram"), ct);
                     Gate.Resume(pauseAll);
+                    _out.Status("Продолжаю…");
                     break;
                 case Trouble.Network:
                     await WaitNetwork(error, turn.Connection, ct);

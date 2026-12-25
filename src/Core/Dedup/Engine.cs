@@ -88,7 +88,8 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
                     var wait = ((RpcException)error).X + 1;
                     if (wait > 5) Say($"Telegram ограничил частоту запросов, пауза {Fmt.Duration(wait)}…");
                     var pauseAll = Gate.Pause(wait);
-                    await Delay(TimeSpan.FromSeconds(wait), ct);
+                    if (wait > 5) await Wait(wait, "Telegram ограничил частоту запросов, продолжу через", ct);
+                    else await Delay(TimeSpan.FromSeconds(wait), ct);
                     Gate.Resume(pauseAll);
                     break;
                 case Trouble.Network:
@@ -98,10 +99,17 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
                     var pause = Math.Min(15 * Math.Pow(2, trouble++), 600);
                     _log($"Сбой Telegram: {error.Message}");
                     Say($"У Telegram временные неполадки, повторю через {Fmt.Duration(pause)}.");
-                    await Delay(TimeSpan.FromSeconds(pause), ct);
+                    await Wait(pause, "Неполадки у Telegram, повторю через", ct);
                     break;
             }
         }
+    }
+
+    /// <summary>Пауза с обратным отсчётом в строке состояния.</summary>
+    private async Task Wait(double seconds, string what, CancellationToken ct)
+    {
+        await Countdown.Wait(seconds, left => _out.Progress(null, $"{what} {left}"), Delay, ct);
+        _out.Progress(null, "Продолжаю…");
     }
 
     /// <summary>Связь пропала: ждём сколько угодно, пока не вернётся, и подключаемся заново.</summary>
