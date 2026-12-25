@@ -116,10 +116,19 @@ internal static class Shots
         for (var i = 0; i < SettingsDialog.Pages.Length; i++) await Take(Open(main, shell, i), dir, $"{prefix}9-settings{i + 1:00}");
 
         // Полный журнал не должен тормозить окно
-        var began = Environment.TickCount64;
-        for (var i = 0; i < 1500; i++) main.Journal.Add(i % 3 == 0 ? Topic.Dedup : Topic.Forward, $"Строка {i}: переслано сообщений: {i}");
-        await main.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-        File.AppendAllText(Path.Combine(dir, "speed.txt"), $"{prefix}1500 строк журнала: {Environment.TickCount64 - began} мс\n");
+        async Task Time(string what, Action act)
+        {
+            var began = Environment.TickCount64;
+            act();
+            await main.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            File.AppendAllText(Path.Combine(dir, "speed.txt"), $"{prefix}{what}: {Environment.TickCount64 - began} мс\n");
+        }
+        void Lines(int n) { for (var i = 0; i < n; i++) main.Journal.Add(i % 3 == 0 ? Topic.Dedup : Topic.Forward, $"Строка {i}: переслано сообщений: {i}"); }
+        if (prefix != "")
+        {
+            foreach (var n in (int[])[50, 200]) await Time($"{n} строк журнала", () => Lines(n));
+            await Time("журнал заново", () => main.Journal.TextSize = 15);
+        }
         await Take(main, dir, prefix + "1-long-journal", close: false);
         main.Hide();
     }
@@ -173,6 +182,7 @@ internal static class Shots
         bmp.Render(visual);
         var png = new PngBitmapEncoder { Frames = { BitmapFrame.Create(bmp) } };
         using (var f = File.Create(Path.Combine(dir, name + ".png"))) png.Save(f);
+        File.AppendAllText(Path.Combine(dir, "speed.txt"), $"{Environment.TickCount64 / 1000 % 1000} {name}\n");
         if (close) w.Close();
     }
 }

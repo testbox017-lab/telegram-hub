@@ -2,7 +2,7 @@ name: Сборка
 
 on:
   push:
-    branches-ignore: [updates]
+    branches-ignore: [updates, shots]
   workflow_dispatch:
 
 permissions:
@@ -72,8 +72,10 @@ jobs:
           Stop-Process $web
           if (-not $done -or $run.Count -ne 1 -or -not (Test-Path app/TelegramHub.old.exe)) { throw 'Обновление не прошло' }
 
-  shots:
+  shots:   # снимки с выдуманными данными кладёт в ветку shots, каждый раз заново
     runs-on: windows-latest
+    permissions:
+      contents: write
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -83,7 +85,8 @@ jobs:
         run: |
           dotnet build src/Shots -c Release -o shots-bin
           $p = Start-Process shots-bin/Shots.exe -ArgumentList "$PWD/shots" -PassThru
-          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw 'Снимки не закончились' }
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Get-Content shots/speed.txt; throw 'Снимки не закончились' }
+          Get-Content shots/speed.txt
           if (Test-Path shots/error.txt) { Get-Content shots/error.txt; exit 1 }
       - name: Планировщик принимает задачу
         run: |
@@ -96,3 +99,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: shots, path: shots }
+      - name: Снимки в ветку shots
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          cd shots
+          git init -q -b shots
+          git add -- *.png speed.txt
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "Снимки ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" shots
