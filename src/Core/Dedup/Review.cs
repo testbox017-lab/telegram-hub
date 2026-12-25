@@ -13,9 +13,13 @@ public sealed class ReviewItem(int id, string link, string info, string note, bo
     /// <summary>Оригинал: его удалить нельзя.</summary>
     public bool Locked => locked;
     public bool Delete { get; set; }
-    /// <summary>Целый дубль, у которого только подпись своя: его отмечают кнопки «со своей подписью».
-    /// Часть альбома сюда не входит (в альбоме осталась бы дыра), оставленное человеком тоже.</summary>
+    /// <summary>Дубль отличается только подписью: его отмечают кнопки «со своей подписью».
+    /// Оставленное человеком сюда не входит, часть альбома — только если повторился весь альбом: иначе в нём осталась бы дыра.</summary>
     public bool OwnCaption { get; init; }
+    /// <summary>Альбом, который можно отметить только целиком, и сколько в нём сообщений.</summary>
+    public (long Id, int Count) Album { get; init; }
+    /// <summary>Почему кнопки не отметят дубль со своей подписью; пусто — отметят или подпись ни при чём.</summary>
+    public string Skipped { get; init; } = "";
     internal List<string> Row => row;
     internal bool Auto { get; init; }
 }
@@ -50,13 +54,21 @@ public sealed partial class Engine
         var rows = t.Rows.Where(r => t.Id(r, "ID дубля") != 0 && !Table.IsDone(t.Get(r, "Удалить")));
         var all = rows.GroupBy(r => t.Id(r, "ID оригинала")).OrderBy(g => !g.Any(r => Table.IsYes(t.Get(r, "Удалить")))).ThenBy(g => g.Key).ToList();   // сначала те, где есть что удалять
         var shown = Cfg.MaxGroups > 0 ? all.Take(Cfg.MaxGroups) : all;
-        var (albums, kept) = (Store.InAlbums(chat.Id), LoadKept(chat.Id));
+        // Альбом повторился целиком, если каждое его сообщение — дубль чего-то вне альбома, а помешала только подпись
+        var (gids, kept) = (Store.InAlbums(chat.Id), LoadKept(chat.Id));
+        var why = all.SelectMany(g => g).DistinctBy(r => t.Id(r, "ID дубля")).ToDictionary(r => t.Id(r, "ID дубля"), r => (Why: t.Get(r, "Подпись"), Orig: t.Id(r, "ID оригинала")));
+        var whole = gids.GroupBy(p => p.Value, p => p.Key).Where(g => g.All(i => why.TryGetValue(i, out var x) && !kept.Contains(i)
+                && x.Why is "" or Planned.OwnCaption or Planned.PartOfAlbum && gids.GetValueOrDefault(x.Orig) != g.Key))
+            .Where(g => g.Any(i => why[i].Why == Planned.OwnCaption)).ToDictionary(g => g.Key, g => g.Count());
         ReviewItem Dup(List<string> r)
         {
-            var (dup, why) = (t.Id(r, "ID дубля"), t.Get(r, "Подпись"));
-            var own = why == Planned.OwnCaption;
-            var note = own && albums.Contains(dup) ? why + ", часть альбома" : own && kept.Contains(dup) ? why + ", " + Planned.KeptByUser : why;
-            return new(dup, t.Get(r, "Ссылка на дубль"), Info(t, r), note, false, r) { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = own && note == why };
+            var id = t.Id(r, "ID дубля");
+            var (reason, gid) = (why[id].Why, gids.GetValueOrDefault(id));
+            var (own, count) = (reason == Planned.OwnCaption, gid == 0 ? 0 : whole.GetValueOrDefault(gid));
+            var skipped = !own || count > 0 ? "" : kept.Contains(id) ? "вы решили оставить" : gid != 0 ? "из альбомов, которые повторились не целиком" : "";
+            var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : skipped == "" ? reason : kept.Contains(id) ? $"{reason}, {Planned.KeptByUser}" : $"{reason}, альбом повторился не целиком";
+            return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, false, r)
+                { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && skipped == "", Album = count > 0 ? (gid, count) : default, Skipped = skipped };
         }
         var groups = shown.Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
         [

@@ -6,7 +6,7 @@ public readonly record struct CoarseKey(Kind Kind, long A, int Dur, string Name)
 /// <summary>Что с дублем делать: удалить (Why пусто) или почему нет.</summary>
 public sealed class Planned(int dup, int orig, string why)
 {
-    public const string OwnCaption = "у дубля своя подпись", KeptByUser = "оставлено вами";
+    public const string OwnCaption = "у дубля своя подпись", KeptByUser = "оставлено вами", PartOfAlbum = "часть альбома (повторяется не весь альбом)";
     public int Dup => dup;
     public int Orig => orig;
     public string Why { get; set; } = why;
@@ -112,7 +112,7 @@ public static class Match
             var orig = PickKeep(ids, files, keep);
             foreach (var dup in ids.Where(i => i != orig)) o.Add(new(dup, orig, Caption(files[dup], files[orig], checkCaptions)));
         }
-        Albums(o, files, "часть альбома (повторяется не весь альбом)", (gid, orig) => files.TryGetValue(orig, out var e) && e.Gid == gid);
+        Albums(o, files, Planned.PartOfAlbum, (gid, orig) => files.TryGetValue(orig, out var e) && e.Gid == gid);
         return o;
     }
 

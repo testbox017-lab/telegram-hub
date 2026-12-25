@@ -30,12 +30,22 @@ public static class ReviewDialog
 
         IEnumerable<D.ReviewGroup> OnPage() => review.Groups.Skip(page * PageSize).Take(PageSize);
         List<D.ReviewItem> Shown(D.ReviewGroup g) => review.Similar ? g.Items : [.. g.Items.Take(MaxTiles)];
-        IEnumerable<D.ReviewItem> Captions(IEnumerable<D.ReviewGroup> groups) => groups.SelectMany(Shown).Where(i => i.OwnCaption && !i.Delete);
+        // Альбом отмечаем только целиком: он может лежать на двух страницах, а может и не поместиться в просмотр
+        var visible = review.Groups.SelectMany(Shown).ToList();
+        var albums = visible.Where(i => i.Album.Count > 0).ToLookup(i => i.Album.Id);
+        bool Fits(D.ReviewItem i) => i.Album.Count == 0 || albums[i.Album.Id].Count() == i.Album.Count;
+        List<D.ReviewItem> Captions(IEnumerable<D.ReviewGroup> groups) =>
+            [.. groups.SelectMany(Shown).Where(i => i.OwnCaption && Fits(i)).SelectMany(i => i.Album.Count == 0 ? [i] : albums[i.Album.Id]).Distinct().Where(i => !i.Delete)];
+        string Left()
+        {
+            var why = visible.Where(i => !i.Delete).Select(i => i.OwnCaption && !Fits(i) ? "из альбомов, которые не поместились в просмотр" : i.Skipped).Where(s => s != "").GroupBy(s => s).Select(g => $"{g.Count()} {g.Key}");
+            return string.Join(", ", why) is { Length: > 0 } s ? $"\nСо своей подписью, но кнопки их не отметят: {s}. Отметить можно вручную." : "";
+        }
         void Count()
         {
-            info.Text = $"Отмечено к удалению: {review.ToDelete}" + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "");
+            info.Text = $"Отмечено к удалению: {review.ToDelete}" + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "") + Left();
             if (review.Similar) return;
-            foreach (var (b, name, n) in ((Button, string, int)[])[(captions, "На странице", Captions(OnPage()).Count()), (allCaptions, "На всех страницах", Captions(review.Groups).Count())])
+            foreach (var (b, name, n) in ((Button, string, int)[])[(captions, "На странице", Captions(OnPage()).Count), (allCaptions, "На всех страницах", Captions(review.Groups).Count)])
                 (b.Content, b.IsEnabled) = ($"{name} ({n})", n > 0);
         }
 
@@ -132,7 +142,7 @@ public static class ReviewDialog
 
         void MarkCaptions(IEnumerable<D.ReviewGroup> groups)
         {
-            foreach (var i in Captions(groups).ToList()) i.Delete = true;
+            foreach (var i in Captions(groups)) i.Delete = true;
             changed = true;
             var at = scroll.VerticalOffset;
             Fill();
@@ -148,7 +158,7 @@ public static class ReviewDialog
         var left = Ui.Row(back, next, where.With(right: 16, bottom: 8), Ui.Button("Снять отметки на странице", () => Mark(false)));
         if (!review.Similar)
         {
-            const string tip = "Ставит отметки у дублей, которые отличаются только подписью. Их текст удалится вместе с ними.\nЧасти альбомов и то, что вы решили оставить, не отмечает.";
+            const string tip = "Ставит отметки у дублей, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечает, только если он повторился целиком. То, что вы решили оставить, не отмечает.";
             left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
             captions = Ui.Button("", () => MarkCaptions(OnPage()), tip: tip);
             allCaptions = Ui.Button("", () => MarkCaptions(review.Groups), tip: tip);

@@ -176,16 +176,16 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
         t.Commit();
     }
 
-    /// <summary>Сообщения, которые входят в альбомы.</summary>
-    public HashSet<int> InAlbums(long chat)
+    /// <summary>Сообщения, которые входят в альбомы, и номер альбома.</summary>
+    public Dictionary<int, long> InAlbums(long chat)
     {
         if (!Exists(chat)) return [];
         using var con = Open(chat);
         using var c = con.CreateCommand();
-        c.CommandText = "SELECT id FROM files WHERE gid IS NOT NULL AND gid <> 0";
+        c.CommandText = "SELECT id, gid FROM files WHERE gid IS NOT NULL AND gid <> 0";
         using var r = c.ExecuteReader();
-        var o = new HashSet<int>();
-        while (r.Read()) o.Add(r.GetInt32(0));
+        var o = new Dictionary<int, long>();
+        while (r.Read()) o[r.GetInt32(0)] = r.GetInt64(1);
         return o;
     }
 

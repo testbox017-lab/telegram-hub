@@ -173,6 +173,26 @@ public sealed class CheckTests : EngineTest
     }
 
     [Fact]
+    public async Task AlbumWithOwnCaptionIsMarkedWhole()
+    {
+        // 6 повторяет альбом 5 целиком, 7 — только наполовину, в 8 обе копии внутри самого альбома, 9 человек решил оставить
+        Put(Group, Msg(1, "было", Photo(1), album: 5), Msg(2, media: Photo(2), album: 5), Msg(3, "стало", Photo(1), album: 6), Msg(4, media: Photo(2), album: 6),
+            Msg(5, "и ещё", Photo(1), album: 7), Msg(6, media: Photo(9), album: 7), Msg(7, media: Photo(8), album: 8), Msg(8, "своё", Photo(8), album: 8),
+            Msg(9, "снова", Photo(1), album: 9), Msg(10, media: Photo(2), album: 9));
+        await New().Check(Group, false, None);
+        New().SaveKept(Group.Id, [10]);
+        var review = New().ReviewReport(Group)!;
+        var marked = review.Groups.SelectMany(g => g.Items).Where(i => i.OwnCaption).ToList();
+        Assert.Equal([3, 4], marked.Select(i => i.Id).Order());
+        Assert.All(marked, i => Assert.Equal(2, i.Album.Count));
+        Assert.Equal([5, 8, 9], review.Groups.SelectMany(g => g.Items).Where(i => i.Skipped != "").Select(i => i.Id).Order());
+        foreach (var i in marked) i.Delete = true;
+        New().SaveReview(review);
+        Assert.Equal(2, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 5, 6, 7, 8, 9, 10], Ids(Group).Order());
+    }
+
+    [Fact]
     public async Task OldReportAsksFirst()
     {
         Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));

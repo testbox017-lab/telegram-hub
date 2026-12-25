@@ -54,6 +54,9 @@ internal static class Shots
             report.Rows.Add([i % 6 < 3 ? "фото" : "видео", $"{50000 + i}", "2026-12-23 18:05", i % 6 < 3 ? "0,21" : "14,80", "0", $"{orig}", group.Link(orig), group.Link(50000 + i), i % 6 < 3 ? "" : "Поездка в горы, день второй.mp4", why, why == "" ? "да" : ""]);
         }
         report.Save(_ => { });
+        var known = new D.Cache { LastId = 60000 };   // часть дублей со своей подписью лежит в альбомах
+        for (var i = 3; i < 700; i += 35) known.Files[50000 + i] = new(D.Kind.Photo, i, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "", i);
+        new D.Store(data, 72).Save(group.Id, known);
         var alike = new D.Table(Path.Combine(data, $"similar_{group.Id}.csv"), "Группа", "ID сообщения", "Дата", "Размер, МБ", "Длительность, с", "Имя файла", "Ссылка", "Удалить");
         for (var i = 0; i < 50; i++) alike.Rows.Add([$"{i / 2 + 1}", $"{70000 + i}", "2026-12-20 09:12", "0,34", "0", "", group.Link(70000 + i), i % 2 == 1 ? D.Table.Auto : ""]);
         alike.Save(_ => { });
