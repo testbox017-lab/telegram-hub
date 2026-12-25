@@ -185,11 +185,19 @@ public sealed class CheckTests : EngineTest
         var marked = review.Groups.SelectMany(g => g.Items).Where(i => i.OwnCaption).ToList();
         Assert.Equal([3, 4], marked.Select(i => i.Id).Order());
         Assert.All(marked, i => Assert.Equal(2, i.Album.Count));
-        Assert.Equal([5, 8, 9], review.Groups.SelectMany(g => g.Items).Where(i => i.Skipped != "").Select(i => i.Id).Order());
+        Assert.Equal([5, 8, 9], review.Groups.SelectMany(g => g.Items).Where(i => i.AlbumPart).Select(i => i.Id).Order());
+        Assert.Equal([10], review.Groups.SelectMany(g => g.Items).Where(i => i.Kept).Select(i => i.Id));
         foreach (var i in marked) i.Delete = true;
         New().SaveReview(review);
         Assert.Equal(2, await New().DeleteReport(Group, Ask, None));
         Assert.Equal([1, 2, 5, 6, 7, 8, 9, 10], Ids(Group).Order());
+
+        // Части альбомов: уходит только повторившееся, оригиналы и остальное на месте
+        review = New().ReviewReport(Group)!;
+        foreach (var i in review.Groups.SelectMany(g => g.Items).Where(i => i.AlbumPart)) i.Delete = true;
+        New().SaveReview(review);
+        Assert.Equal(3, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 6, 7, 10], Ids(Group).Order());
     }
 
     [Fact]

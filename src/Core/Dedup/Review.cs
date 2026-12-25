@@ -18,8 +18,10 @@ public sealed class ReviewItem(int id, string link, string info, string note, bo
     public bool OwnCaption { get; init; }
     /// <summary>Альбом, который можно отметить только целиком, и сколько в нём сообщений.</summary>
     public (long Id, int Count) Album { get; init; }
-    /// <summary>Почему кнопки не отметят дубль со своей подписью; пусто — отметят или подпись ни при чём.</summary>
-    public string Skipped { get; init; } = "";
+    /// <summary>Дубль из альбома, который повторился не целиком: после удаления от альбома останутся остальные сообщения.</summary>
+    public bool AlbumPart { get; init; }
+    /// <summary>Человек раньше решил оставить: кнопки такое не отмечают.</summary>
+    public bool Kept { get; init; }
     internal List<string> Row => row;
     internal bool Auto { get; init; }
 }
@@ -65,10 +67,11 @@ public sealed partial class Engine
             var id = t.Id(r, "ID дубля");
             var (reason, gid) = (why[id].Why, gids.GetValueOrDefault(id));
             var (own, count) = (reason == Planned.OwnCaption, gid == 0 ? 0 : whole.GetValueOrDefault(gid));
-            var skipped = !own || count > 0 ? "" : kept.Contains(id) ? "вы решили оставить" : gid != 0 ? "из альбомов, которые повторились не целиком" : "";
-            var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : skipped == "" ? reason : kept.Contains(id) ? $"{reason}, {Planned.KeptByUser}" : $"{reason}, альбом повторился не целиком";
+            var part = count == 0 && (reason is Planned.PartOfAlbum or Planned.SameAlbum || own && gid != 0);
+            var stays = kept.Contains(id) && (own || part);
+            var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : reason + (own && part ? ", часть альбома" : "") + (stays ? $", {Planned.KeptByUser}" : "");
             return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, false, r)
-                { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && skipped == "", Album = count > 0 ? (gid, count) : default, Skipped = skipped };
+                { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
         }
         var groups = shown.Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
         [

@@ -55,8 +55,9 @@ internal static class Shots
         }
         report.Save(_ => { });
         var known = new D.Cache { LastId = 60000 };   // часть дублей со своей подписью лежит в альбомах
-        for (var i = 3; i < 700; i += 35) known.Files[50000 + i] = new(D.Kind.Photo, i, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "", i);
+        for (var i = 3; i < 700; i += 35) foreach (var id in (int[])[50000 + i, 90000 + i]) known.Files[id] = new(D.Kind.Photo, id, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "", i);
         new D.Store(data, 72).Save(group.Id, known);
+        File.WriteAllText(Path.Combine(data, $"dups_keep_{group.Id}.json"), "[50010, 50017]");
         var alike = new D.Table(Path.Combine(data, $"similar_{group.Id}.csv"), "Группа", "ID сообщения", "Дата", "Размер, МБ", "Длительность, с", "Имя файла", "Ссылка", "Удалить");
         for (var i = 0; i < 50; i++) alike.Rows.Add([$"{i / 2 + 1}", $"{70000 + i}", "2026-12-20 09:12", "0,34", "0", "", group.Link(70000 + i), i % 2 == 1 ? D.Table.Auto : ""]);
         alike.Save(_ => { });

@@ -26,7 +26,7 @@ public static class ReviewDialog
         var column = new StackPanel();
         var scroll = Ui.Scroll(column);
         var (info, where) = (Ui.Text(""), Ui.Text(""));
-        Button back = null!, next = null!, captions = null!, allCaptions = null!;
+        Button back = null!, next = null!;
 
         IEnumerable<D.ReviewGroup> OnPage() => review.Groups.Skip(page * PageSize).Take(PageSize);
         List<D.ReviewItem> Shown(D.ReviewGroup g) => review.Similar ? g.Items : [.. g.Items.Take(MaxTiles)];
@@ -36,17 +36,19 @@ public static class ReviewDialog
         bool Fits(D.ReviewItem i) => i.Album.Count == 0 || albums[i.Album.Id].Count() == i.Album.Count;
         List<D.ReviewItem> Captions(IEnumerable<D.ReviewGroup> groups) =>
             [.. groups.SelectMany(Shown).Where(i => i.OwnCaption && Fits(i)).SelectMany(i => i.Album.Count == 0 ? [i] : albums[i.Album.Id]).Distinct().Where(i => !i.Delete)];
+        List<D.ReviewItem> Parts(IEnumerable<D.ReviewGroup> groups) => [.. groups.SelectMany(Shown).Where(i => i.AlbumPart && !i.Delete)];
+        // Кнопки с числом: сколько ещё можно отметить
+        var marks = new List<(Button Button, string Name, Func<List<D.ReviewItem>> Items)>();
         string Left()
         {
-            var why = visible.Where(i => !i.Delete).Select(i => i.OwnCaption && !Fits(i) ? "из альбомов, которые не поместились в просмотр" : i.Skipped).Where(s => s != "").GroupBy(s => s).Select(g => $"{g.Count()} {g.Key}");
-            return string.Join(", ", why) is { Length: > 0 } s ? $"\nСо своей подписью, но кнопки их не отметят: {s}. Отметить можно вручную." : "";
+            var (kept, cut) = (visible.Count(i => i.Kept && !i.Delete), visible.Count(i => i.OwnCaption && !i.Delete && !Fits(i)));
+            var why = ((string[])[kept > 0 ? $"вы решили оставить {kept}" : "", cut > 0 ? $"из не поместившихся сюда альбомов {cut}" : ""]).Where(x => x != "");
+            return string.Join(", ", why) is { Length: > 0 } x ? $"\nКнопки не отмечают: {x}. Их можно отметить вручную." : "";
         }
         void Count()
         {
             info.Text = $"Отмечено к удалению: {review.ToDelete}" + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "") + Left();
-            if (review.Similar) return;
-            foreach (var (b, name, n) in ((Button, string, int)[])[(captions, "На странице", Captions(OnPage()).Count), (allCaptions, "На всех страницах", Captions(review.Groups).Count)])
-                (b.Content, b.IsEnabled) = ($"{name} ({n})", n > 0);
+            foreach (var (b, name, items) in marks) (b.Content, b.IsEnabled) = ($"{name} ({items().Count})", items().Count > 0);
         }
 
         void Fill()
@@ -140,13 +142,26 @@ public static class ReviewDialog
             Fill();
         }
 
-        void MarkCaptions(IEnumerable<D.ReviewGroup> groups)
+        Button MarkButton(string name, Func<List<D.ReviewItem>> items, string tip)
         {
-            foreach (var i in Captions(groups)) i.Delete = true;
-            changed = true;
-            var at = scroll.VerticalOffset;
-            Fill();
-            scroll.ScrollToVerticalOffset(at);
+            var b = Ui.Button("", () =>
+            {
+                foreach (var i in items()) i.Delete = true;
+                changed = true;
+                var at = scroll.VerticalOffset;
+                Fill();
+                scroll.ScrollToVerticalOffset(at);
+            }, tip: tip);
+            ToolTipService.SetShowOnDisabled(b, true);
+            marks.Add((b, name, items));
+            return b;
+        }
+        // Подпись и две кнопки: на странице и на всех страницах
+        WrapPanel MarkRow(string what, Func<IEnumerable<D.ReviewGroup>, List<D.ReviewItem>> items, string tip)
+        {
+            var text = Ui.Text(what).With(right: 10, bottom: 8);
+            text.Width = 270;
+            return Ui.Row(text, MarkButton("На странице", () => items(OnPage()), tip), MarkButton("На всех страницах", () => items(review.Groups), tip));
         }
 
         back = Ui.Button("← Назад", () => Go(-1));
@@ -156,15 +171,10 @@ public static class ReviewDialog
             : "С красной рамкой то, что удалится, с зелёной оригинал, он останется. Нажмите на картинку, чтобы оставить её. Оставленное не удалится и после новых проверок.");
         var bar = new DockPanel { Margin = new(0, 8, 0, 0) };
         var left = Ui.Row(back, next, where.With(right: 16, bottom: 8), Ui.Button("Снять отметки на странице", () => Mark(false)));
-        if (!review.Similar)
-        {
-            const string tip = "Ставит отметки у дублей, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечает, только если он повторился целиком. То, что вы решили оставить, не отмечает.";
-            left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
-            captions = Ui.Button("", () => MarkCaptions(OnPage()), tip: tip);
-            allCaptions = Ui.Button("", () => MarkCaptions(review.Groups), tip: tip);
-            foreach (var b in (Button[])[captions, allCaptions]) ToolTipService.SetShowOnDisabled(b, true);
-        }
-        bar.Children.Add(review.Similar ? left : Ui.Column(left, Ui.Row(Ui.Text("Отметить дубли со своей подписью:").With(right: 10, bottom: 8), captions, allCaptions)));
+        if (!review.Similar) left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
+        bar.Children.Add(review.Similar ? left : Ui.Column(left,
+            MarkRow("Отметить дубли со своей подписью:", Captions, "Дубли, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечается, только если он повторился целиком."),
+            MarkRow("Отметить части альбомов:", Parts, "Дубли из альбомов, которые повторились не целиком.\nПосле удаления от такого альбома останутся только неповторившиеся сообщения.")));
         var body = new DockPanel();
         foreach (var (e, d) in ((FrameworkElement, Dock)[])[(hint.With(bottom: 10), Dock.Top), (info.With(top: 4), Dock.Bottom), (bar, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }
         body.Children.Add(scroll);
