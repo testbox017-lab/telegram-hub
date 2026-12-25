@@ -28,6 +28,9 @@ public sealed class ReviewItem(int id, string link, string info, string note, bo
     internal bool Auto { get; init; }
 }
 
+/// <summary>Что пришло для окна просмотра: крошечное превью (картинка получше ещё будет), окончательная картинка или сообщения уже нет.</summary>
+public enum Picture { Small, Full, Gone }
+
 public sealed class ReviewGroup(string title, List<ReviewItem> items)
 {
     public string Title => title;
@@ -135,21 +138,60 @@ public sealed partial class Engine
         t.Save(Say);
     }
 
-    /// <summary>Картинки для окна просмотра. show вызывается по мере загрузки: сообщение и JPEG, либо null, если картинки нет.</summary>
-    public async Task Thumbs(Chat chat, IReadOnlyList<int> ids, Action<int, byte[]?, bool> show, CancellationToken ct)
+    private const int ThumbTries = 5;   // столько просьб подождать подряд, и картинки пока не просим
+
+    /// <summary>Картинки для окна просмотра. Сначала крошечные превью, которые приходят вместе с сообщениями, потом картинки получше.
+    /// show вызывается по мере загрузки, note получает, чего ждём (пусто — ничего).</summary>
+    public async Task Thumbs(Chat chat, IReadOnlyList<int> ids, Action<int, byte[]?, Picture> show, Action<string> note, CancellationToken ct)
     {
+        var messages = new List<Message>();
         foreach (var chunk in ids.Chunk(Page))
         {
             var got = (await Call(() => _tg.ById(chat.Peer, chunk), ct)).OfType<Message>().ToDictionary(m => m.id);
-            foreach (var i in chunk.Where(i => !got.ContainsKey(i))) show(i, null, true);
-            await Parallel.ForEachAsync(got.Values, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (m, _) =>
-            {
-                byte[]? bytes = null;
-                try { bytes = await Call(() => _tg.Thumb(m), ct); }
-                catch (RpcException e) when (!Errors.NeedsLogin(e)) { _log($"Картинка {m.id}: {e.Message}"); }
-                var small = m.media switch { MessageMediaPhoto { photo: Photo p } => p.sizes, MessageMediaDocument { document: Document d } => d.thumbs, _ => null };
-                show(m.id, bytes ?? (MessageInfo.Stripped(small) is { } s ? Preview.ToJpeg(s) : null), false);
-            });
+            foreach (var i in chunk)
+                if (!got.TryGetValue(i, out var m)) show(i, null, Picture.Gone);
+                else
+                {
+                    messages.Add(m);
+                    if (Small(m) is { } small) show(i, small, Picture.Small);
+                }
         }
+        var refused = 0;
+        for (var n = 0; n < messages.Count;)
+        {
+            ct.ThrowIfCancellationRequested();
+            var m = messages[n];
+            var (bytes, wait) = ((byte[]?)null, 0);
+            try { (bytes, wait) = await Call(() => Thumb(m), ct); }
+            catch (RpcException e) when (!Errors.NeedsLogin(e)) { _log($"Картинка {m.id}: {e.Message}"); }
+            if (wait == 0)
+            {
+                refused = 0;
+                show(m.id, bytes ?? Small(m), Picture.Full);
+                n++;
+                continue;
+            }
+            if (++refused >= ThumbTries)
+            {
+                foreach (var left in messages.Skip(n).Where(x => Small(x) == null)) show(left.id, null, Picture.Small);
+                note("Telegram пока не отдаёт картинки. Подождите несколько минут и откройте эту страницу снова.");
+                return;
+            }
+            await Countdown.Wait(wait, left => note($"Telegram просит подождать, картинки продолжат загружаться через {left}"), Delay, ct);
+            note("");
+        }
+    }
+
+    /// <summary>Просьба подождать касается только загрузки файлов: общую очередь она не останавливает, пересылка идёт дальше.</summary>
+    private async Task<(byte[]? Bytes, int Wait)> Thumb(Message m)
+    {
+        try { return (await _tg.Thumb(m), 0); }
+        catch (RpcException e) when (Errors.Kind(e) == Trouble.Flood) { return (null, e.X + 1); }
+    }
+
+    private static byte[]? Small(Message m)
+    {
+        var sizes = m.media switch { MessageMediaPhoto { photo: Photo p } => p.sizes, MessageMediaDocument { document: Document d } => d.thumbs, _ => null };
+        return MessageInfo.Stripped(sizes) is { } s ? Preview.ToJpeg(s) : null;
     }
 }
