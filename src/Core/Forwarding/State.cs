@@ -8,6 +8,11 @@ namespace Hub.Forwarding;
 public sealed class State
 {
     public const string FailedKind = "_failed";
+    /// <summary>Пропущено как дубль: лежит среди пропущенного, чтобы ошибку можно было исправить досылкой.</summary>
+    public const string DupKind = "_dups";
+    /// <summary>Всё, что можно дослать: типы сообщений, дубли и неотправленное.</summary>
+    public static readonly string[] Kinds = [.. MsgTypes.All.Select(t => t.Code), DupKind, FailedKind];
+    public static string KindName(string kind) => kind switch { FailedKind => "не удалось отправить", DupKind => "пропущено как дубли", _ => MsgTypes.Name(kind) };
     private readonly string _path;
     public Dictionary<string, int> Last { get; } = [];
     public Dictionary<string, Dictionary<string, SortedSet<int>>> Skipped { get; } = [];
@@ -61,7 +66,9 @@ public sealed class State
 
     public static string Key(Chat src, Chat dst) => $"{src.RawId}->{dst.RawId}";
     public int LastId(string key) => Last.GetValueOrDefault(key);
-    public int SkippedCount(string key) => Skipped.TryGetValue(key, out var k) ? k.Values.Sum(v => v.Count) : 0;
+    /// <summary>Пропущено фильтром типов. Дубли не входят: их пропуск обычно верный, напоминать о них незачем.</summary>
+    public int SkippedCount(string key) => Skipped.TryGetValue(key, out var k) ? k.Where(p => p.Key != DupKind).Sum(p => p.Value.Count) : 0;
+    public int DupCount(string key) => Skipped.TryGetValue(key, out var k) && k.TryGetValue(DupKind, out var ids) ? ids.Count : 0;
     public int FailedCount(string key) => Failed.TryGetValue(key, out var f) ? f.Count : 0;
 
     public void AddSkipped(string key, string type, int id)
@@ -82,7 +89,7 @@ public sealed class State
     {
         var o = new Dictionary<string, int[]>();
         if (Skipped.TryGetValue(key, out var kinds))
-            foreach (var (code, _) in MsgTypes.All)
+            foreach (var code in Kinds)
                 if (kinds.TryGetValue(code, out var ids) && ids.Count > 0) o[code] = [.. ids];
         if (FailedCount(key) > 0) o[FailedKind] = [.. Failed[key]];
         return o;
@@ -140,18 +147,29 @@ public sealed class State
 /// <summary>Медиа, уже отправленные в каждого получателя (media_seen.json), — чтобы не присылать их второй раз.</summary>
 public sealed class SeenMedia(string path, Action<string> warn)
 {
-    private const long BigFile = 512 * 1024;   // от этого размера одинаковые размер и тип считаем одним файлом
+    private const long BigFile = 512 * 1024;   // от этого размера узнаём и файлы, загруженные заново
     private Dictionary<string, HashSet<string>>? _data;
 
-    /// <summary>Одинаковый файл в Telegram сохраняет id при пересылке; у больших ещё и «размер + тип»:
-    /// так ловятся одинаковые видео, загруженные заново.</summary>
+    /// <summary>Одинаковый файл в Telegram сохраняет id при пересылке. У больших есть и вторая примета, чтобы узнать загруженное заново:
+    /// размер, тип и у видео разрешение с длительностью, у файла имя. Одного размера мало: у частей архива он одинаковый.</summary>
     public static List<string> Keys(TL.Message m) => m.media switch
     {
         TL.MessageMediaPhoto { photo: TL.Photo p } => [$"p{p.id}"],
         TL.MessageMediaDocument { document: TL.Document d } =>
-            d.size >= BigFile ? [$"d{d.id}", $"s{d.size}:{d.mime_type}"] : [$"d{d.id}"],
+            d.size >= BigFile && Look(d) is { } look ? [$"d{d.id}", $"s{d.size}:{d.mime_type}:{look}"] : [$"d{d.id}"],
         _ => [],
     };
+
+    /// <summary>null — кроме размера, сравнить нечего.</summary>
+    private static string? Look(TL.Document d) =>
+        d.attributes?.OfType<TL.DocumentAttributeVideo>().FirstOrDefault() is { } v ? $"{v.w}x{v.h}:{v.duration:0}"
+        : d.attributes?.Any(a => a is TL.DocumentAttributeAudio) == true || string.IsNullOrEmpty(d.Filename) ? null
+        : d.Filename.ToLowerInvariant();
+
+    /// <summary>Версии до 1.4 запоминали видео только по размеру и типу. Их записи ещё действуют, иначе видео пришли бы второй раз.</summary>
+    public static bool Has(HashSet<string> seen, TL.Message m, List<string> keys) => keys.Any(seen.Contains)
+        || m.media is TL.MessageMediaDocument { document: TL.Document d } && d.size >= BigFile
+            && d.attributes?.Any(a => a is TL.DocumentAttributeVideo) == true && seen.Contains($"s{d.size}:{d.mime_type}");
 
     private Dictionary<string, HashSet<string>> Data()
     {

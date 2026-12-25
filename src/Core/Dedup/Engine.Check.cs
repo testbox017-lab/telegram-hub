@@ -156,13 +156,15 @@ public sealed partial class Engine
         store.Save(chat.Id, b);
 
         var plan = Match.PlanCross(origOf, b.Files, a.Files, Cfg.CaptionCheck);
+        var kept = LoadKept(chat.Id);
+        foreach (var p in plan) if (p.Why == "" && kept.Contains(p.Dup)) p.Why = Planned.KeptByUser;
         var table = new Table(CrossPath(chat.Id), "Тип", "ID дубля", "Дата", "Размер, МБ", "Длительность, с", "ID в источнике",
             "Ссылка на источник", "Ссылка на дубль", "Имя файла", "Подпись", "Удалить");
         foreach (var p in plan) table.Rows.Add(Row(p, b.Files[p.Dup], chat, source));
         table.Save(Say);
         var delete = plan.Where(p => p.Why == "").ToDictionary(p => p.Dup, p => p.Orig);
         Say($"Найдено того, что уже есть в источнике: {plan.Count}, к удалению {delete.Count} ({Fmt.Size(delete.Keys.Sum(id => b.Files[id].Size))}).");
-        if (plan.Count > delete.Count) Say($"Не удаляю {plan.Count - delete.Count}: своя подпись или в источнике есть не весь альбом.");
+        if (plan.Count > delete.Count) Say($"Не удаляю {plan.Count - delete.Count}: своя подпись, в источнике есть не весь альбом или вы раньше решили оставить.");
         if (delete.Count == 0) return;
         await DeleteIds(chat, [.. delete.Keys.Order()], delete, source, knownB, b.Files.Count, ask, "из другой группы", done => MarkDone(table, "ID дубля", done), ct);
     }

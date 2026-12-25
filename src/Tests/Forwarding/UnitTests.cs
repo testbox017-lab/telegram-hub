@@ -83,7 +83,7 @@ public class UnitTests : IDisposable
     {
         Assert.Equal(["photo", "video", "text", "other"], new[] { Msg(1, "п", Photo(1)), Msg(1, "", Video(1)), Msg(1, "hi"), Msg(1) }.Select(MsgTypes.Of));
         Assert.Equal(["p77"], SeenMedia.Keys(Msg(1, media: Photo(77))));
-        Assert.Equal(["d5", "s2000000:video/mp4"], SeenMedia.Keys(Msg(1, media: Video(5, 2_000_000))));
+        Assert.Equal(["d5", "s2000000:video/mp4:10x10:0"], SeenMedia.Keys(Msg(1, media: Video(5, 2_000_000))));
     }
 
     [Fact]

@@ -4,7 +4,11 @@ using System.Text;
 namespace Hub.Dedup;
 
 /// <summary>Строка списка удалённого.</summary>
-public sealed record DeletedRow(DateTime At, int Id, string Type, double Mb, string How, int Copy, long Trash);
+public sealed record DeletedRow(DateTime At, int Id, string Type, double Mb, string How, int Copy, long Trash)
+{
+    /// <summary>Ответа Telegram не дождались: могло и не удалиться.</summary>
+    public bool IsInterrupted => How.StartsWith(Stats.Interrupted);
+}
 
 /// <summary>Сводка по списку удалённого, включая перенесённый из версии на Python.</summary>
 public static class Stats
@@ -16,8 +20,10 @@ public static class Stats
             .Concat(((string[])[$"deleted_{chat}.csv", $"deleted_{chat}_new.csv"]).Select(n => Path.Combine(dir, n)).Where(File.Exists));
     }
 
-    /// <summary>«Прервано» не считаем: такое могло и не удалиться.</summary>
-    public static List<DeletedRow> Deleted(string dir, long chat)
+    public const string Interrupted = "прервано";
+
+    /// <param name="interrupted">вернуть и «прервано»: такое могло и не удалиться, поэтому обычно не считаем</param>
+    public static List<DeletedRow> Deleted(string dir, long chat, bool interrupted = false)
     {
         var o = new List<DeletedRow>();
         foreach (var path in Paths(dir, chat))
@@ -27,7 +33,7 @@ public static class Stats
             {
                 if (!DateTime.TryParseExact(t.Get(r, "Время удаления").Trim(), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)) continue;
                 var how = t.Get(r, "Как удалено").Trim();
-                if (how.StartsWith("прервано")) continue;
+                if (!interrupted && how.StartsWith(Interrupted)) continue;
                 double.TryParse(t.Get(r, "Размер, МБ").Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var mb);
                 long.TryParse(t.Get(r, "Корзина").Trim(), out var trash);
                 o.Add(new(at, t.Id(r, "ID удалённого"), t.Get(r, "Тип").Trim() is { Length: > 0 } k ? k : "другое", mb, how, t.Id(r, "ID в корзине"), trash));

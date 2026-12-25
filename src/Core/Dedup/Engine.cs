@@ -75,11 +75,16 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
 
     private async Task<T> Repeat<T>(Func<Task<T>> attempt, CancellationToken ct)
     {
-        for (var trouble = 0; ;)
+        for (var (trouble, drops) = (0, 0); ;)
         {
             Exception error;
             var turn = await Gate.Enter(ct, left => _out.Progress(null, $"Жду ещё {left}: так попросил Telegram"));
-            try { return await attempt(); }
+            try
+            {
+                var answer = await attempt();
+                if (drops >= ManyDrops) Say("Telegram снова отвечает, продолжаю.");
+                return answer;
+            }
             catch (Exception e) when (!(e is OperationCanceledException && ct.IsCancellationRequested) && Errors.Kind(e) != Trouble.None) { error = e; }
             finally { turn.Dispose(); }
             switch (Errors.Kind(error))
@@ -93,7 +98,8 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
                     Gate.Resume(pauseAll);
                     break;
                 case Trouble.Network:
-                    await WaitNetwork(error, turn.Connection, ct);
+                    if (++drops == ManyDrops) Say($"Подключиться удаётся, но Telegram не отвечает на запрос, попыток: {drops}. Продолжаю пробовать, но реже.");
+                    await WaitNetwork(error, turn.Connection, drops, ct);
                     break;
                 default:
                     var pause = Math.Min(15 * Math.Pow(2, trouble++), 600);
@@ -112,13 +118,16 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
         _out.Progress(null, "Продолжаю…");
     }
 
+    private const int ManyDrops = 5;   // столько обрывов подряд на одном запросе — уже не случайность
+
     /// <summary>Связь пропала: ждём сколько угодно, пока не вернётся, и подключаемся заново.</summary>
-    private async Task WaitNetwork(Exception error, int connection, CancellationToken ct)
+    /// <param name="drops">какой это обрыв подряд у одного запроса: с каждым разом ждём дольше</param>
+    private async Task WaitNetwork(Exception error, int connection, int drops, CancellationToken ct)
     {
         _log($"Обрыв: {error.GetType().Name}: {error.Message}");
         var started = Environment.TickCount64;
         var said = false;
-        for (var pause = 2.0; ; pause = Math.Min(pause * 2, 60))
+        for (var pause = Math.Min(Math.Pow(2, drops), 60); ; pause = Math.Min(pause * 2, 60))
         {
             await Delay(TimeSpan.FromSeconds(pause), ct);
             try
@@ -145,7 +154,7 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
         if (!refresh && SavedChats is { } saved) return saved;
         Say("Загружаю из Telegram список групп и каналов…");
         var list = await Repeat(() => _tg.LoadChats().WaitAsync(TimeSpan.FromMinutes(10), ct), ct);
-        Book.Save(list);
+        Book.Replace(list);
         Say($"Загружено групп и каналов: {list.Chats.Count(c => !c.IsBot)}.");
         return list;
     }

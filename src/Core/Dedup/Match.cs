@@ -18,10 +18,13 @@ public static class Match
 {
     public const int AlbumMax = 10;   // в альбоме не больше 10 сообщений, они идут подряд
 
+    /// <summary>Сверить содержимое нечем: у голосовых, музыки, файлов и стикеров нет ни разрешения с превью, ни уникальных имён.
+    /// Размер, длительность и имя совпадают и у разных, поэтому дубль здесь только тот же файл Telegram.</summary>
+    public static bool OnlyById(Kind k) => k.IsText() || k is Kind.Voice or Kind.Audio or Kind.Sticker or Kind.Document;
+
     public static CoarseKey Key(Entry e, bool loose) =>
-        !loose || e.Kind.IsText() ? new(e.Kind, e.Fid, 0, "")
+        !loose || OnlyById(e.Kind) ? new(e.Kind, e.Fid, 0, "")
         : e.Kind == Kind.Photo ? new(e.Kind, e.Size, 0, "")
-        : e.Kind is Kind.Document or Kind.Sticker ? new(e.Kind, e.Size, 0, e.Name.ToLowerInvariant())
         : new(e.Kind, e.Size, e.Dur, "");
 
     /// <summary>Два фото одного размера в байтах — одна и та же картинка?</summary>
@@ -41,7 +44,7 @@ public static class Match
     /// <summary>Две записи — один и тот же файл по нынешним правилам? Для перепроверки пар перед удалением.</summary>
     public static bool Same(Entry? a, Entry? b, Settings s) =>
         a != null && b != null && a.Kind == b.Kind
-        && (a.Fid == b.Fid || !a.Kind.IsText() && Key(a, true) == Key(b, true) && FilesEqual(a, b, s));
+        && (a.Fid == b.Fid || !OnlyById(a.Kind) && Key(a, true) == Key(b, true) && FilesEqual(a, b, s));
 
     /// <summary>Группы одинаковых сообщений: id по возрастанию. Одиночные тоже (для статистики).</summary>
     public static List<List<int>> Groups(IReadOnlyDictionary<int, Entry> files, HashSet<Kind> kinds, bool loose, Settings s)
@@ -58,7 +61,7 @@ public static class Match
         foreach (var (key, ids) in coarse)
         {
             ids.Sort();
-            if (loose && !key.Kind.IsText() && ids.Count > 1) o.AddRange(Split(ids, files, s));
+            if (loose && !OnlyById(key.Kind) && ids.Count > 1) o.AddRange(Split(ids, files, s));
             else o.Add(ids);
         }
         return o;
@@ -143,7 +146,7 @@ public static class Match
         foreach (var (id, e) in target)
         {
             if (!kinds.Contains(e.Kind)) continue;
-            var found = index[Key(e, loose)].Where(a => !loose || e.Kind.IsText() || FilesEqual(e, source[a], s)).Take(CrossTry).ToList();
+            var found = index[Key(e, loose)].Where(a => !loose || OnlyById(e.Kind) || FilesEqual(e, source[a], s)).Take(CrossTry).ToList();
             if (found.Count > 0) o[id] = found;
         }
         return o;

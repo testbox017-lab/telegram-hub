@@ -9,7 +9,7 @@ public sealed class Settings
     /// <summary>Выбранная группа.</summary>
     public long Chat { get; set; }
     public List<Kind> Types { get; set; } = [Kind.Video, Kind.Round, Kind.Gif];
-    /// <summary>false — по ID файла, true — ещё и по размеру, длительности, разрешению и превью.</summary>
+    /// <summary>false — по ID файла, true — ещё и по размеру, длительности, разрешению и превью (видео, кружки, GIF и фото).</summary>
     public bool Loose { get; set; }
     public Keep Keep { get; set; } = Keep.Earliest;
 
@@ -59,7 +59,7 @@ public sealed class Settings
     public static JsonSerializerOptions Json => AppSettings.Json;
 
     [JsonIgnore] public HashSet<Kind> TypeSet => [.. Types];
-    [JsonIgnore] public string CompareName => Loose ? "по размеру и длительности; фото — ещё по разрешению и превью" : "по ID файла";
+    [JsonIgnore] public string CompareName => Loose ? "видео и фото — по размеру, разрешению и превью; остальное — по ID файла" : "по ID файла";
     [JsonIgnore] public string KeepName => Name(Keep);
     public static string Name(Keep k) => k switch { Keep.Newest => "самую новую копию", Keep.Largest => "самую большую копию", _ => "самую раннюю копию" };
 

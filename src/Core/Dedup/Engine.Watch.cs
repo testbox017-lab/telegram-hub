@@ -53,7 +53,7 @@ public sealed partial class Engine
 
         /// <summary>Более ранние копии, от самой ранней.</summary>
         public IEnumerable<int> Earlier(int id, Entry e) => !_kinds.Contains(e.Kind) || !_by.TryGetValue(Match.Key(e, _s.Loose), out var list) ? []
-            : list.TakeWhile(i => i < id).Where(i => Cache.Files.TryGetValue(i, out var o) && (!_s.Loose || e.Kind.IsText() || Match.FilesEqual(o, e, _s)));
+            : list.TakeWhile(i => i < id).Where(i => Cache.Files.TryGetValue(i, out var o) && (!_s.Loose || Match.OnlyById(e.Kind) || Match.FilesEqual(o, e, _s)));
     }
 
     private sealed class Decision { public required Message M; public required Entry E; public int Orig; public string Why = "", Action = ""; }
@@ -68,6 +68,11 @@ public sealed partial class Engine
         if (delete && Cfg.LookFirst)
         {
             Say("Автоудаление начнёт работать после первой проверки: сначала посмотрите, что программа считает дублями.");
+            delete = false;
+        }
+        if (delete && Cfg.Keep != Keep.Earliest)
+        {
+            Say($"Вы оставляете {Cfg.KeepName}, а наблюдение умеет удалять только новые сообщения. Поэтому буду лишь записывать найденное; удалит дубли обычная проверка.");
             delete = false;
         }
         Say($"Наблюдение за «{chat.Title}»{(delete ? " с удалением" : " без удаления, только журнал")}. Сравнение {Cfg.CompareName}.");
@@ -234,7 +239,7 @@ public sealed partial class Engine
             Say($"СТОП-КРАН: за это наблюдение удалилось бы больше {Cfg.MaxDelete} сообщений. Дальше только записываю найденное.");
             n.Delete = false;
         }
-        foreach (var d in decided) d.Action = d.Why != "" ? "оставлено: " + d.Why : n.Delete ? "не удалено" : "удалил бы";
+        foreach (var d in decided) d.Action = d.Why != "" ? "оставлено: " + d.Why : n.Delete ? "не удалено" : Cfg.Keep == Keep.Earliest ? "удалил бы" : "найден дубль";
         try
         {
             if (n.Delete && delete.Count > 0) await DeleteNew(chat, w, delete, n, trash, ct);

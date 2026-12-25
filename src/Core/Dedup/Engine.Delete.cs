@@ -89,12 +89,21 @@ public sealed partial class Engine
 
     // ---------------------------------------------------------------- что удалять нельзя
 
+    private static readonly TimeSpan AuthorTtl = TimeSpan.FromDays(1);
+    private readonly Dictionary<string, (long At, long Id)> _authors = [];   // поиск по @имени Telegram строго ограничивает
+
     private async Task<HashSet<long>> ProtectedAuthors(CancellationToken ct)
     {
         var o = new HashSet<long>();
         foreach (var a in Cfg.ProtectAuthors)
-            if (long.TryParse(a, out var id)) o.Add(id);
-            else o.Add(await Call(() => _tg.ResolveId(a.TrimStart('@')), ct) ?? throw new StopException($"Не нашёл автора «{a}» из исключений. Исправьте его в настройках, иначе его сообщения могут удалиться"));
+        {
+            if (long.TryParse(a, out var id)) { o.Add(id); continue; }
+            var name = a.TrimStart('@').ToLowerInvariant();
+            if (!_authors.TryGetValue(name, out var hit) || Environment.TickCount64 - hit.At > AuthorTtl.TotalMilliseconds)
+                _authors[name] = hit = (Environment.TickCount64, await Call(() => _tg.ResolveId(name), ct)
+                    ?? throw new StopException($"Не нашёл автора «{a}» из исключений. Исправьте его в настройках, иначе его сообщения могут удалиться"));
+            o.Add(hit.Id);
+        }
         return o;
     }
 
@@ -200,7 +209,7 @@ public sealed partial class Engine
         catch (Exception e) when (sent && e is not RpcException)
         {
             // Ответа нет, но запрос мог успеть выполниться: записываем с пометкой
-            AppendDeleted(chat, ids, known, origOf, origChat, copies, trash, "прервано — возможно, удалено");
+            AppendDeleted(chat, ids, known, origOf, origChat, copies, trash, Stats.Interrupted + " — возможно, удалено");
             throw;
         }
         AppendDeleted(chat, ids, known, origOf, origChat, copies, trash, how);
@@ -286,7 +295,14 @@ public sealed partial class Engine
         if (ParseRestore(what) is not var (hours, ids)) throw new StopException("Не понял, что вернуть. Напишите, например, «24ч» или номера сообщений через запятую");
         using var _ = Awake();
         var (restored, since) = (LoadIds($"restored_{chat.Id}.json"), DateTime.Now.AddHours(-hours));
-        var rows = Stats.Deleted(_dir, chat.Id).Where(r => r.Copy != 0 && !restored.Contains(r.Id) && (hours > 0 ? r.At >= since : ids.Contains(r.Id))).DistinctBy(r => r.Id).ToList();
+        var rows = Stats.Deleted(_dir, chat.Id, interrupted: true).Where(r => r.Copy != 0 && !restored.Contains(r.Id) && (hours > 0 ? r.At >= since : ids.Contains(r.Id))).DistinctBy(r => r.Id).ToList();
+        // Удаление прервалось без ответа: возвращаем, только если сообщения в группе и правда нет
+        if (rows.Where(r => r.IsInterrupted).Select(r => r.Id).ToList() is { Count: > 0 } unsure)
+        {
+            var known = new Dictionary<int, MessageBase?>();
+            await Fetch(chat, unsure, known, ([], 1), ct);
+            rows.RemoveAll(r => known.GetValueOrDefault(r.Id) != null);
+        }
         if (rows.Count == 0) { Say("Возвращать нечего: среди удалённого нет таких сообщений с копией в корзине, или они уже возвращены."); return; }
         if (!await ask(new("Вернуть из корзины", $"Вернуть {rows.Count} сообщений в «{chat.Title}»? Они придут в конец группы.", "Вернуть", []))) { Say("Возврат отменён."); return; }
         var (kept, back) = (LoadKept(chat.Id), 0);

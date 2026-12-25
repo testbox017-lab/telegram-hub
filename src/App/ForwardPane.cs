@@ -24,7 +24,7 @@ public sealed class ForwardPane : Pane
         Place(arrow, 1);
         Place(Card("Куда", _dst, _dstInfo, B(_needReady, "Выбрать…", () => Pick(false))), 2);
 
-        _resend = M(null, "Дослать пропущенные…", Resend, "Сообщения, которые пропустил фильтр типов или не удалось отправить");
+        _resend = M(null, "Дослать пропущенные…", Resend, "Сообщения, которые пропустил фильтр типов, которые программа сочла дублями или не смогла отправить");
         _learn = M(_needReady, "Запомнить медиа получателя", () => Shell.Forward.Run("Просматриваю получателя…", ct => Shell.ForwardEngine.LearnMedia(Shell.Dst!, ct)),
             "Запоминает фото и видео, которые уже есть в получателе, чтобы не присылать их ещё раз");
         Build(cards, [
@@ -54,7 +54,7 @@ public sealed class ForwardPane : Pane
         _dst.ToolTip = _dst.Text;
         _dstInfo.Text = dst == null ? "" : dst.KindName + (dst.NoPost != null ? $", писать нельзя: {dst.NoPost}" : "");
         _dstInfo.ToolTip = dst?.NoPost;
-        var waiting = 0;
+        var (waiting, dups) = (0, 0);
         if (many)
         {
             _srcInfo.Text = queue is not { Count: > 0 } ? "Чаты не выбраны" : $"Чатов: {queue.Count}\nПересылаются по очереди";
@@ -66,7 +66,7 @@ public sealed class ForwardPane : Pane
             {
                 var (state, key) = (engine.State, F.State.Key(src, dst));
                 var last = state.LastId(key);
-                waiting = state.SkippedCount(key) + state.FailedCount(key);
+                (waiting, dups) = (state.SkippedCount(key) + state.FailedCount(key), state.DupCount(key));
                 _srcInfo.Text += last == 0 ? "\nЕщё ничего не переслано" : $"\nПереслано до #{last}" + (waiting > 0 ? $", можно дослать: {waiting}" : "");
             }
         }
@@ -78,7 +78,7 @@ public sealed class ForwardPane : Pane
         foreach (var b in _needBoth) b.IsEnabled = Free && dst != null && (many ? queue is { Count: > 0 } : src != null);
         // Эти действия относятся к одному чату
         foreach (var b in _oneChat) b.IsEnabled = Free && !many && src != null && dst != null;
-        _resend.IsEnabled = Free && !many && src != null && dst != null && (waiting > 0 || cfg.Routes.Count > 0);
+        _resend.IsEnabled = Free && !many && src != null && dst != null && (waiting + dups > 0 || cfg.Routes.Count > 0);
     }
 
     // ---------------------------------------------------------------- действия
@@ -127,7 +127,7 @@ public sealed class ForwardPane : Pane
     {
         if (!Shell.Cfg.Forward.UseFolder) { Forward(null); return; }
         var (folder, queue, dst) = (Shell.Cfg.Forward.Folder, Shell.ForwardEngine.SavedQueue()!, Shell.Dst!);
-        Shell.RunForwarding("Пересылка чатов папки…", ct => Shell.ForwardEngine.Batch(folder, queue, dst, ct));
+        Shell.RunForwarding("Пересылка чатов папки…", async ct => await Shell.ForwardEngine.Batch(folder, await Shell.ForwardEngine.FreshQueue(queue, TimeSpan.FromDays(1), ct), dst, ct));
     }
 
     /// <summary>У каждого получателя свой прогресс. Если их несколько, спрашиваем, о каком речь.</summary>

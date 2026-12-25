@@ -123,7 +123,7 @@ public sealed partial class Engine
         var kind = new Dictionary<int, string>();       // id → тип, для итога
         var sentTypes = new Dictionary<string, int>();
         var filtered = new Dictionary<string, int>();
-        var pendingSkip = new List<(int Id, string Type)>();   // пропущено фильтром типов, но ещё не записано
+        var pendingSkip = new List<(int Id, string Type)>();   // пропущено фильтром типов или как дубль, но ещё не записано
         var runSeen = new HashSet<string>();            // медиа, уже поставленные в очередь в этом запуске
         var idMap = new Dictionary<int, int>();
         var readPos = lastId;
@@ -242,7 +242,7 @@ public sealed partial class Engine
                     var t = MsgTypes.Of(m);
                     if (!flt.Types.Contains(t)) { Add(filtered, t); pendingSkip.Add((m.id, t)); continue; }
                     var mk = seen != null ? SeenMedia.Keys(m) : [];
-                    if (mk.Any(k => seen!.Contains(k) || runSeen.Contains(k) || keys.Contains(k))) { dups++; continue; }
+                    if (seen != null && (SeenMedia.Has(seen, m, mk) || mk.Any(k => runSeen.Contains(k) || keys.Contains(k)))) { dups++; pendingSkip.Add((m.id, State.DupKind)); continue; }
                     kind[m.id] = t;
                     parts.Add(m);
                     keys.AddRange(mk);
@@ -292,7 +292,7 @@ public sealed partial class Engine
         Note(byDate, "пропущено постов по дате");
         Note(byWords, "пропущено постов по словам");
         if (filtered.Count > 0) Say($"  пропущено фильтром типов: {MsgTypes.Counts(filtered)}");
-        Note(dups, "пропущено дублей (это медиа уже есть в получателе)");
+        Note(dups, "пропущено дублей (это медиа уже есть в получателе; если нет, выберите «Дослать пропущенные»)");
         Note(emptied, "пропущено текстовых, от которых после правки ничего не осталось");
         if (sentTypes.Count > 0) Say($"  {(dryRun ? "подходит" : "переслано")} по типам: {MsgTypes.Counts(sentTypes)}");
         if (dryRun) Say($"Пробный прогон закончен: было бы переслано {sent}, порций: {batches}.");
@@ -306,7 +306,7 @@ public sealed partial class Engine
 
     // ---------------------------------------------------------------- порция, ответа на которую не дождались
 
-    private static readonly TimeSpan ClockError = TimeSpan.FromMinutes(30);   // часы ПК могут расходиться с Telegram
+    private static readonly TimeSpan ClockError = TimeSpan.FromMinutes(30);   // часы ПК могут отставать от Telegram или спешить
 
     /// <summary>Прошлый запуск закрылся, не узнав, дошла ли порция. Ищем её в получателе: дошла — идём дальше,
     /// не дошла — она уйдёт обычным порядком.</summary>
@@ -317,10 +317,11 @@ public sealed partial class Engine
         var known = p.Prints.Where(x => x != "" && !x.EndsWith(':') || !p.Copy).ToHashSet();
         var found = new HashSet<string>();
         if (known.Count > 0)
+            // До самого конца: порция могла прийти и намного позже, например после сна компьютера
             await foreach (var m in History(dst.Peer, 0, int.MaxValue - 1, p.At - ClockError, ct))
             {
-                if (m.Date > p.At + ClockError) break;
                 if (m is Message x && (p.Copy || x.fwd_from != null) && Outbox.Print(x, p.Copy) is var print && known.Contains(print)) found.Add(print);
+                if (found.Count == known.Count) break;
             }
         // Запрос выполняется целиком: у пересланных дата оригинала точная, хватит и одного; у копий сверяем все
         var arrived = known.Count > 0 && (p.Copy ? found.Count == known.Count : found.Count > 0);
@@ -328,7 +329,7 @@ public sealed partial class Engine
         else
         {
             foreach (var (type, ids) in p.Skipped) foreach (var id in ids) State.AddSkipped(key, type, id);
-            foreach (var id in p.Ids) foreach (var kind in MsgTypes.All.Select(t => t.Code).Append(State.FailedKind)) State.Forget(key, kind, id);
+            foreach (var id in p.Ids) foreach (var kind in State.Kinds) State.Forget(key, kind, id);
             if (known.Count == 0) State.AddFailed(key, p.Ids);
             State.Last[key] = Math.Max(State.LastId(key), p.Ids[^1]);
             if (arrived && Cfg.SkipDuplicates)
@@ -357,9 +358,10 @@ public sealed partial class Engine
         return o;
     }
 
-    /// <summary>Досылает сообщения, пропущенные фильтром типов (kinds — коды типов) или не отправленные из-за ошибки (State.FailedKind).</summary>
+    /// <summary>Досылает пропущенное: kinds — коды типов, State.DupKind или State.FailedKind.</summary>
     public async Task Resend(Chat src, Chat dst, IReadOnlyCollection<string> kinds, CancellationToken ct)
     {
+        using var _ = Awake();
         dst = await FreshTarget(dst, ct);
         if (!Ready(src, dst)) return;
         var key = State.Key(src, dst);
@@ -404,7 +406,7 @@ public sealed partial class Engine
             }
             _out.Progress((double)done / total, $"Дослано: {done - failed} (отправка)");
             using var changes = await Gate.Exclusive(ct, () => _out.Status("Жду, пока закончится удаление дублей…"));
-            var res = await SendPosts(key, src, dst, chunk, map, ct, _ => [], (upto, part) =>
+            var res = await SendPosts(key, src, dst, chunk, map, ct, upto => [], (upto, part) =>
             {
                 Forget(chunk.Where(p => p.LastId <= upto && !part.Failed.Contains(p.Ids[0])).SelectMany(p => p.Ids));
                 State.Save();
@@ -439,6 +441,7 @@ public sealed partial class Engine
     /// <summary>Запоминает медиа, которые уже есть в получателе, чтобы не присылать их повторно. Только чтение.</summary>
     public async Task LearnMedia(Chat dst, CancellationToken ct)
     {
+        using var _ = Awake();
         Say($"Просматриваю историю «{dst.Title}» и запоминаю фото, видео и файлы…");
         var seen = Seen.For(dst.RawId);
         var (before, n) = (seen.Count, 0);

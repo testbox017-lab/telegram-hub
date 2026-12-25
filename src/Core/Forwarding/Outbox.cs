@@ -7,7 +7,7 @@ namespace Hub.Forwarding;
 
 /// <summary>Запрос на отправку, ответа на который ещё нет.</summary>
 /// <param name="Prints">по чему узнать каждое сообщение в получателе; пусто — узнать нельзя</param>
-/// <param name="Skipped">пропущенное фильтром типов перед этой порцией: тип → id</param>
+/// <param name="Skipped">пропущенное перед этой порцией: тип или State.DupKind → id</param>
 public sealed record Pending(int[] Ids, string[] Prints, bool Copy, DateTime At, Dictionary<string, List<int>> Skipped);
 
 /// <summary>Порция записывается сюда до отправки (outbox.json). Если программу закроют или пропадёт питание, пока Telegram не ответил,

@@ -35,7 +35,7 @@ public static class Install
                 break;
             }
         }
-        if (restart is not ["--none"]) Process.Start(new ProcessStartInfo(Exe, code == 0 ? ["--updated", .. restart] : restart) { UseShellExecute = false });
+        if (restart is not ["--none"]) Process.Start(new ProcessStartInfo(Exe, [code == 0 ? "--updated" : "--update-failed", .. restart]) { UseShellExecute = false });
         return code;
     }
 

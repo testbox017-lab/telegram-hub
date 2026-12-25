@@ -62,7 +62,10 @@ public sealed class Shell
     private void NewEngines(TelegramConnection? telegram)
     {
         var gate = new Gate();   // одна очередь запросов на обе вкладки
-        Book = new(Path.Combine(_dir, "chats_cache.json"));
+        Book = new(Path.Combine(_dir, "chats_cache.json"))
+        {
+            InUse = () => [Cfg.Forward.Source, Cfg.Forward.Target, .. Cfg.Forward.Routes.Select(r => r.Chat), Cfg.Dedup.Chat, Cfg.Dedup.Trash],
+        };
         var none = new NoTelegram();
         ForwardEngine = new(telegram ?? (F.ITelegram)none, Cfg.Forward, _dir, Forward, t => Log(Topic.Forward, t), Save) { Gate = gate, Book = Book };
         DedupEngine = new(telegram ?? (D.ITelegram)none, Cfg.Dedup, _dir, Dedup, t => Log(Topic.Dedup, t), Save)
@@ -82,13 +85,19 @@ public sealed class Shell
     // ---------------------------------------------------------------- запуск
 
     /// <param name="args">--auto forward|dedup — по расписанию; --logon — вместе с Windows, в трее;
-    /// после обновления --updated, --tray, --live source|folder, --resume delete|log</param>
+    /// после обновления --updated или --update-failed, --tray, --live source|folder, --resume delete|log</param>
     public void Start(string[] args, Topic? auto)
     {
         string? After(string name) => Array.IndexOf(args, name) is >= 0 and var at ? args.ElementAtOrDefault(at + 1) ?? "" : null;
         var (logon, tray) = (args.Contains("--logon"), args.Contains("--tray"));
         _tray = new(this);
         if (args.Contains("--updated")) Common.Say($"Программа обновлена до версии {Program.Version}.");
+        if (args.Contains("--update-failed"))
+        {
+            _autoUpdateFrom = DateTime.Now.AddDays(1);
+            Common.Say($"Новая версия не установилась, работает прежняя, {Program.Version}. Обычно файл программы занят антивирусом или папка защищена от записи. Сама программа попробует снова через сутки, раньше можно кнопкой «Обновить».");
+            TellIfHidden("Новая версия не установилась, работает прежняя. Подробности в журнале.");
+        }
         if (tray || logon && Cfg.Dedup.WatchAtLogon) _opened = true;   // остаётся в трее
         else if (auto == null && !logon) ShowWindow();
         _ = Updates();
@@ -243,6 +252,8 @@ public sealed class Shell
 
     private readonly Updater _updater = new(Program.UpdateSource, new(Program.Version));
     private bool _downloaded, _checking;
+    private DateTime _autoUpdateFrom;   // прошлая установка не удалась: сразу пробовать снова нельзя, иначе программа перезапускалась бы без конца
+    private bool AutoUpdateNow => Cfg.AutoUpdate && DateTime.Now >= _autoUpdateFrom;
     /// <summary>Найдена новая версия. Задают снаружи только для снимков.</summary>
     public UpdateInfo? NewVersion { get; set; }
     /// <summary>Человек согласился обновить (или включено автоматическое обновление).</summary>
@@ -280,10 +291,10 @@ public sealed class Shell
             {
                 NewVersion = found;
                 Window.Refresh();
-                Tell($"Вышла новая версия {found.Version}." + (Cfg.AutoUpdate ? " Поставлю её, как только программа освободится." : " Нажмите «Обновить»."));
+                Tell($"Вышла новая версия {found.Version}." + (AutoUpdateNow ? " Поставлю её, как только программа освободится." : " Нажмите «Обновить»."));
             }
             else if (tell != null) Tell(NewVersion == null ? $"У вас последняя версия, {Program.Version}." : $"Версия {NewVersion.Version} уже найдена.");
-            if (NewVersion != null && (Cfg.AutoUpdate || UpdateWanted)) await Download();
+            if (NewVersion != null && (AutoUpdateNow || UpdateWanted)) await Download();
             return true;
         }
         catch (Exception e) when (e is System.Net.Http.HttpRequestException or TaskCanceledException or IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -413,7 +424,11 @@ public sealed class Shell
         }
         if (cfg.AutoLive) { StartLive(queue); return; }
         var (src, dst) = (Src, Dst);
-        RunForwarding("Пересылка по расписанию…", ct => queue != null ? ForwardEngine.Batch(cfg.Folder, queue, dst, ct) : ForwardEngine.ForwardSource(src!, dst, ct), CloseIfDone);
+        RunForwarding("Пересылка по расписанию…", async ct =>
+        {
+            if (queue != null) await ForwardEngine.Batch(cfg.Folder, await ForwardEngine.FreshQueue(queue, TimeSpan.FromHours(1), ct), dst, ct);
+            else await ForwardEngine.ForwardSource(src!, dst, ct);
+        }, CloseIfDone);
     }
 
     /// <summary>Программу открыло расписание, и вся работа закончена: закрываемся.</summary>

@@ -125,7 +125,7 @@ public static class SettingsDialog
         var kinds = new WrapPanel();
         foreach (var k in D.Kinds.All) kinds.Children.Add(new CheckBox { Content = k.Title(), Tag = k, IsChecked = d.Types.Contains(k), MinWidth = 160, FontSize = 14 });
         var exact = Radio("compare", "По ID файла", !d.Loose, "Точно и быстро: тот же файл, пересланный или отправленный снова из Telegram.");
-        var loose = Radio("compare", "Ещё и по размеру", d.Loose, "Найдёт и файлы, загруженные заново. Видео сравниваются по размеру, длительности и превью; фото только если совпали размер, разрешение и превью.");
+        var loose = Radio("compare", "Ещё и по размеру", d.Loose, "Найдёт и видео и фото, загруженные заново. Видео сравниваются по размеру, длительности и превью; фото только если совпали размер, разрешение и превью. Голосовые, музыка, стикеры и документы всегда сравниваются по ID файла.");
         var keep = new ComboBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left };
         foreach (var k in Enum.GetValues<D.Keep>()) keep.Items.Add(D.Settings.Name(k));
         keep.SelectedIndex = (int)d.Keep;
@@ -176,6 +176,7 @@ public static class SettingsDialog
         var folder = new RadioButton { Content = "Чаты папки" + (f.Folder == "" ? " (сначала выберите их в главном окне)" : $" «{f.Folder}»"), IsChecked = f.AutoFolder, IsEnabled = f.Folder != "", FontSize = 14, GroupName = "auto" };
         var live = Check("Остаться в живом режиме", f.AutoLive, "Программа работает в трее и пересылает новое, пока вы её не закроете.");
         var interval = Box(Num(f.LiveInterval), 90);
+        var liveAwake = Check("Не давать компьютеру заснуть в живом режиме", f.LiveAwake, "Без этого компьютер засыпает как обычно, а новое перешлётся, когда он проснётся.");
         var plan = new ComboBox { Width = 330, HorizontalAlignment = HorizontalAlignment.Left };
         foreach (var t in (string[])[forwardPlan == null ? "Не запускать" : $"Оставить: {forwardPlan}", "Каждый день в указанное время", "Раз в несколько часов", .. forwardPlan != null ? ["Убрать из расписания"] : (string[])[]])
             plan.Items.Add(t);
@@ -192,7 +193,7 @@ public static class SettingsDialog
         Plan();
         var forwardLogon = Check("Начинать пересылку при входе в Windows", f.AtLogon);
         var forwardStart = Ui.Column(Ui.Text("Пересылка", 15, true).With(bottom: 6), Ui.Text("По расписанию").With(bottom: 4), plan, whenRow, forwardLogon.With(top: 8),
-            Ui.Text("Что пересылать при таком запуске").With(top: 10, bottom: 2), single, folder, live, Ui.Field("Проверять новое каждые, секунд", interval));
+            Ui.Text("Что пересылать при таком запуске").With(top: 10, bottom: 2), single, folder, live, Ui.Field("Проверять новое каждые, секунд", interval), liveAwake);
 
         // Запуск проверки дублей
         var daily = Check("Искать дубли каждый день", dedupPlan != null);
@@ -200,7 +201,7 @@ public static class SettingsDialog
         var autoDelete = Check("И сразу удалять найденное", d.AutoDelete, "Стоп-кран действует: слишком много дублей без вас не удалится.");
         var notifyDedup = Check("Писать итог в «Избранное»", d.AutoNotify);
         var logon = Check("Наблюдать за новыми сообщениями с входа в Windows", d.WatchAtLogon, "Программа работает в трее.");
-        var watchDelete = Check("При таком наблюдении сразу удалять новые дубли", d.WatchDelete);
+        var watchDelete = Check("При таком наблюдении сразу удалять новые дубли", d.WatchDelete, "Работает, только если оставляется самая ранняя копия.");
         var remote = Check("Слушать команды из «Избранного» во время наблюдения", d.RemoteCommands, "Напишите себе «помощь», чтобы увидеть список.");
         var dedupStart = Ui.Column(Ui.Text("Дубликаты", 15, true).With(bottom: 4), daily, Ui.Field("Время (ЧЧ:ММ)", at), autoDelete, notifyDedup, logon.With(top: 10), watchDelete, remote);
         if (d.LookFirst) dedupStart.Children.Insert(1, Ui.Text("Первая проверка в этой программе ничего не удалит, даже если удаление включено: сначала посмотрите найденное.", 13, brush: "SystemFillColorCautionBrush").With(bottom: 6));
@@ -309,6 +310,7 @@ public static class SettingsDialog
             f.Copy = copy.IsChecked == true;
             f.Rules = new() { RemoveText = noText.IsChecked == true, RemoveLinks = noLinks.IsChecked == true, RemoveMentions = noNames.IsChecked == true, Replace = F.ReplaceRule.Parse(replace.Text.Replace("\r", "")), Append = append.Text.Replace("\r", "").Trim() };
             (f.Notify, f.NotifyTo, f.BotToken) = (notify.IsChecked == true, notifyTo.Text.Trim() is "" ? "me" : notifyTo.Text.Trim(), token.Password.Trim());
+            f.LiveAwake = liveAwake.IsChecked == true;
             (f.AutoFolder, f.AutoLive, f.LiveInterval, f.AtLogon) = (folder.IsChecked == true, live.IsChecked == true, Read(interval, "Проверять новое каждые", 10, 86400), forwardLogon.IsChecked == true);
             switch (plan.SelectedIndex)
             {

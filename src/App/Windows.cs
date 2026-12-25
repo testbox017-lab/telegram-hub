@@ -146,8 +146,14 @@ public static class OldRunning
 public static class Sleep
 {
     [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
-    /// <summary>Вызывать всегда из одного потока: просьба живёт, пока жив поток.</summary>
-    public static void Prevent(bool on) => SetThreadExecutionState(on ? 0x80000001 : 0x80000000);
+    private static int _asked;
+    /// <summary>Вызывать всегда из одного потока: просьба живёт, пока жив поток. Просят обе вкладки, поэтому считаем:
+    /// закончила одна — вторая ещё работает.</summary>
+    public static void Prevent(bool on)
+    {
+        _asked += on ? 1 : -1;
+        SetThreadExecutionState(_asked > 0 ? 0x80000001 : 0x80000000);
+    }
 }
 
 /// <summary>Значок в трее: виден всегда, пока программа работает.</summary>

@@ -81,7 +81,8 @@ public sealed class FakeTelegram : ITelegram
     public Task<Dictionary<long, int>> TopMessages(InputPeer[] peers) =>
         Task.FromResult(peers.ToDictionary(Chat.FullId, p => Of(p).Select(m => m.ID).DefaultIfEmpty().Max()));
     public ChatList List = new();
-    public Task<ChatList> LoadChats() => Task.FromResult(List);
+    public int ListLoads;
+    public Task<ChatList> LoadChats() { ListLoads++; return Task.FromResult(List); }
     public Task<long> SelfId() => Task.FromResult(777L);
 
     public IEnumerable<int[]> Forwarded(Chat? to = null) => Sends.Where(s => s.Kind == "forward" && (to == null || s.To == to.RawId)).Select(s => s.Ids);
@@ -117,6 +118,8 @@ public sealed class Output : IOutput
     public List<string> Statuses = [];
     public void Status(string text) { lock (Statuses) Statuses.Add(text); }
     public void EndProgress() { }
+    public int Awake;
+    public void KeepAwake(bool on) => Awake += on ? 1 : -1;
     public string All => string.Join("\n", Lines);
 }
 

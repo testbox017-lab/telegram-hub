@@ -68,8 +68,9 @@ public sealed partial class Engine
             var (reason, gid) = (why[id].Why, gids.GetValueOrDefault(id));
             var (own, count) = (reason == Planned.OwnCaption, gid == 0 ? 0 : whole.GetValueOrDefault(gid));
             var part = count == 0 && (reason is Planned.PartOfAlbum or Planned.SameAlbum || own && gid != 0);
-            var stays = kept.Contains(id) && (own || part);
-            var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : reason + (own && part ? ", часть альбома" : "") + (stays ? $", {Planned.KeptByUser}" : "");
+            var stays = kept.Contains(id);
+            var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : reason == Planned.KeptByUser ? reason
+                : string.Join(", ", ((string[])[reason, own && part ? "часть альбома" : "", stays ? Planned.KeptByUser : ""]).Where(s => s != ""));
             return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, false, r)
                 { Delete = Table.IsYes(t.Get(r, "Удалить")), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
         }

@@ -9,6 +9,8 @@ public interface IOutput
     void Progress(double fraction, string note);
     void Status(string text);
     void EndProgress();
+    /// <summary>Не давать компьютеру заснуть от бездействия.</summary>
+    void KeepAwake(bool on);
 }
 
 /// <summary>Вся пересылка: чтение истории, порции, повторы после сбоев. Разложена по файлам Engine.*.cs.
@@ -34,8 +36,9 @@ public sealed partial class Engine
     /// <summary>Живой режим всё проверил и ждёт следующей проверки: удобное время, чтобы обновить программу.</summary>
     public bool BetweenChecks { get; private set; }
     private long _checked;
+    private double _checkIn = 1;
     /// <summary>Какая часть ожидания до следующей проверки прошла; null — сейчас не ждём.</summary>
-    public double? CheckPart => BetweenChecks ? Math.Clamp((Environment.TickCount64 - _checked) / 1000.0 / Math.Max(10, Cfg.LiveInterval), 0.01, 1) : null;
+    public double? CheckPart => BetweenChecks ? Math.Clamp((Environment.TickCount64 - _checked) / 1000.0 / _checkIn, 0.01, 1) : null;
     /// <summary>Пауза. В тестах — мгновенная.</summary>
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 
@@ -53,6 +56,14 @@ public sealed partial class Engine
     {
         _out.Say(text);
         _log(text);
+    }
+
+    private int _awake;
+    private sealed class OnDispose(Action action) : IDisposable { public void Dispose() => action(); }
+    private IDisposable Awake()
+    {
+        if (_awake++ == 0) _out.KeepAwake(true);
+        return new OnDispose(() => { if (--_awake == 0) _out.KeepAwake(false); });
     }
 
     private Task Wait(double seconds, CancellationToken ct) => Delay(TimeSpan.FromSeconds(seconds), ct);
@@ -102,11 +113,16 @@ public sealed partial class Engine
 
     private async Task<T> Repeat<T>(Func<Task<T>> attempt, int floodExtra, CancellationToken ct)
     {
-        for (var trouble = 0; ;)
+        for (var (trouble, drops) = (0, 0); ;)
         {
             Exception error;
             var turn = await Turn(ct);
-            try { return await attempt(); }
+            try
+            {
+                var answer = await attempt();
+                if (drops >= ManyDrops) Say("Telegram снова отвечает, продолжаю.");
+                return answer;
+            }
             catch (Exception e) when (!(e is OperationCanceledException && ct.IsCancellationRequested) && Errors.Kind(e) != Trouble.None) { error = e; }
             finally { turn.Dispose(); }
             switch (Errors.Kind(error))
@@ -120,7 +136,8 @@ public sealed partial class Engine
                     _out.Status("Продолжаю…");
                     break;
                 case Trouble.Network:
-                    await WaitNetwork(error, turn.Connection, ct);
+                    if (++drops == ManyDrops) Say($"Подключиться удаётся, но Telegram не отвечает на запрос, попыток: {drops}. Продолжаю пробовать, но реже.");
+                    await WaitNetwork(error, turn.Connection, drops, ct);
                     break;
                 default:
                     var pause = Math.Min(30 * Math.Pow(2, trouble++), 600);
@@ -132,8 +149,11 @@ public sealed partial class Engine
         }
     }
 
+    private const int ManyDrops = 5;   // столько обрывов подряд на одном запросе — уже не случайность
+
     /// <summary>Связь пропала: ждём сколько угодно, пока не вернётся, и подключаемся заново.</summary>
-    private async Task WaitNetwork(Exception error, int connection, CancellationToken ct)
+    /// <param name="drops">какой это обрыв подряд у одного запроса: с каждым разом ждём дольше</param>
+    private async Task WaitNetwork(Exception error, int connection, int drops, CancellationToken ct)
     {
         _log($"Обрыв: {error.GetType().Name}: {error.Message}");
         var started = Environment.TickCount64;
@@ -141,7 +161,7 @@ public sealed partial class Engine
         Resting = true;
         try
         {
-            for (var pause = 2.0; ; pause = Math.Min(pause * 2, 60))
+            for (var pause = Math.Min(Math.Pow(2, drops), 60); ; pause = Math.Min(pause * 2, 60))
             {
                 await Wait(pause, ct);
                 try
@@ -172,7 +192,7 @@ public sealed partial class Engine
         Say("Загружаю из Telegram список групп, каналов, ботов и папок…");
         _out.Status("Загружаю список чатов…");
         var list = await Repeat(() => _tg.LoadChats().WaitAsync(TimeSpan.FromMinutes(10), ct), 2, ct);
-        Book.Save(list);
+        Book.Replace(list);
         var bots = list.Chats.Count(c => c.IsBot);
         Say($"Загружено: групп и каналов — {list.Chats.Count - bots}, ботов — {bots}, папок — {list.Folders.Count}.");
         return list;

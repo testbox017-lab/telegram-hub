@@ -403,14 +403,14 @@ public static class ResendDialog
         var boxes = kinds.Select(k => new CheckBox
         {
             Tag = k.Key, FontSize = 14, IsChecked = k.Key == F.State.FailedKind,
-            Content = $"{(k.Key == F.State.FailedKind ? "не удалось отправить" : F.MsgTypes.Name(k.Key))}: {k.Value.Length}",
+            Content = $"{F.State.KindName(k.Key)}: {k.Value.Length}",
         }).ToList();
         var ok = Ui.Button("Дослать", () => { done([.. boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Tag)]); w.Close(); }, true);
         void Update() => ok.IsEnabled = boxes.Any(b => b.IsChecked == true);
         foreach (var b in boxes) b.Click += (_, _) => Update();
         Update();
         return w = Ui.Dialog(owner, "Дослать пропущенные", 460, double.NaN,
-            Ui.Column([Ui.Text("Эти сообщения пропустил фильтр типов или не принял Telegram. Отмеченные придут в конец получателя, после уже пересланных.").With(bottom: 8), .. boxes]),
+            Ui.Column([Ui.Text("Эти сообщения пропустил фильтр типов, программа сочла дублями или не принял Telegram. Отмеченные придут в конец получателя, после уже пересланных.").With(bottom: 8), .. boxes]),
             ok, Ui.Button("Отмена", () => w.Close()));
     }
 }
@@ -484,12 +484,13 @@ public static class WatchDialog
     public static Window Build(Window owner, D.Settings cfg, string? trash, Action<bool> done)
     {
         Window w = null!;
-        var only = new RadioButton { Content = "Только записывать найденное", IsChecked = !cfg.WatchDelete, FontSize = 14 };
-        var delete = new RadioButton { Content = "Сразу удалять новые дубли", IsChecked = cfg.WatchDelete, FontSize = 14 };
+        var can = cfg.Keep == D.Keep.Earliest;   // наблюдение видит только новые сообщения, а удалять пришлось бы старые
+        var only = new RadioButton { Content = "Только записывать найденное", IsChecked = !cfg.WatchDelete || !can, FontSize = 14 };
+        var delete = new RadioButton { Content = "Сразу удалять новые дубли", IsChecked = cfg.WatchDelete && can, IsEnabled = can, FontSize = 14 };
         var ok = Ui.Button("Начать", () => { done(delete.IsChecked == true); w.Close(); }, true);
         return w = Ui.Dialog(owner, "Наблюдение за новыми сообщениями", 540, double.NaN, Ui.Column(
             Ui.Text($"Программа будет каждые {cfg.WatchEvery:0.#} с проверять новые сообщения, пока вы не нажмёте «Стоп». Окно можно закрыть, она останется в трее.").With(bottom: 10),
             only, Ui.Small("Группа не меняется. Начните с этого и посмотрите журнал.").With(left: 28, bottom: 8),
-            delete, Ui.Small(trash != null ? $"Копии останутся в канале «{trash}»." : "Корзина выключена, вернуть удалённое будет нельзя.").With(left: 28)), ok, Ui.Button("Отмена", () => w.Close()));
+            delete, Ui.Small(!can ? $"Недоступно: в настройках выбрано оставлять {cfg.KeepName}, а наблюдение удаляет новые сообщения." : trash != null ? $"Копии останутся в канале «{trash}»." : "Корзина выключена, вернуть удалённое будет нельзя.").With(left: 28)), ok, Ui.Button("Отмена", () => w.Close()));
     }
 }

@@ -18,6 +18,8 @@ public sealed partial class Engine
 {
     private readonly Dictionary<long, (long At, Chat Chat)> _targets = [];
     private const long TargetTtl = 600_000;   // права в получателе перепроверяем не чаще раза в 10 минут
+    private readonly Dictionary<long, long> _absent = [];   // дополнительные получатели, куда писать нельзя: когда это выяснилось
+    private const long AbsentTtl = 3_600_000;
 
     /// <summary>Свежий получатель. «Нельзя писать» не запоминаем: вдруг права уже вернули.</summary>
     private async Task<Chat> CachedTarget(Chat dst, CancellationToken ct)
@@ -29,15 +31,20 @@ public sealed partial class Engine
     }
 
     /// <summary>Основной получатель и дополнительные со своими правилами.</summary>
-    public async Task<List<Target>> Targets(Chat dst, CancellationToken ct)
+    /// <param name="quiet">живой режим: недоступного получателя проверять раз в час, а не каждый раз</param>
+    public async Task<List<Target>> Targets(Chat dst, CancellationToken ct, bool quiet = false)
     {
         var o = new List<Target> { new(await CachedTarget(dst, ct), Cfg.MainFilter(), true) };
         foreach (var r in Cfg.Routes.ToList())
         {
             if (o.Any(t => t.Chat.Id == r.Chat)) continue;
+            if (quiet && _absent.TryGetValue(r.Chat, out var at) && Environment.TickCount64 - at < AbsentTtl) continue;
+            _absent.Remove(r.Chat);
             var chat = _targets.TryGetValue(r.Chat, out var hit) ? hit.Chat : await OpenId(r.Chat, ct);
+            if (chat != null) chat = await CachedTarget(chat, ct);
+            if (chat?.NoPost is not null || chat == null) _absent[r.Chat] = Environment.TickCount64;
             if (chat == null) { Say($"Дополнительный получатель «{r.Title}» не найден, пропускаю."); continue; }
-            o.Add(new(await CachedTarget(chat, ct), Cfg.RouteFilter(r), false));
+            o.Add(new(chat, Cfg.RouteFilter(r), false));
         }
         return o;
     }
@@ -73,6 +80,7 @@ public sealed partial class Engine
     /// <summary>Источник → все получатели, с уведомлением в конце.</summary>
     public async Task<bool> ForwardSource(Chat src, Chat dst, CancellationToken ct, int? limit = null, bool dryRun = false)
     {
+        using var _ = Awake();
         src = await Open(src.Peer, src.Title, ct) ?? src;
         var targets = await Targets(dst, ct);
         if (!dryRun && !Ready(src, targets[0].Chat)) return false;
@@ -112,8 +120,9 @@ public sealed partial class Engine
     public async Task<BatchResult> Batch(string folder, List<SavedChat> queue, Chat dst, CancellationToken ct,
         bool quiet = false, bool live = false, Dictionary<long, Chat>? opened = null)
     {
+        using var _ = live ? null : Awake();   // в живом режиме это решает он сам
         var res = new BatchResult();
-        var targets = await Targets(dst, ct);
+        var targets = await Targets(dst, ct, quiet);
         dst = targets[0].Chat;
         if (dst.NoPost != null)
         {
@@ -195,7 +204,37 @@ public sealed partial class Engine
         return ChatList.Order([.. l.InFolder(Cfg.Folder).Where(c => c.Id != Cfg.Target)], Cfg.FolderChats);
     }
 
+    private const long ListTtl = 3_600_000;   // не вышло обновить список — снова не раньше чем через час
+    private long? _listTried;
+
+    /// <summary>Пересылаются все чаты папки, а список старше age: обновляет его, чтобы увидеть чаты, добавленные в папку.
+    /// Не вышло — возвращает прежнюю очередь.</summary>
+    public async Task<List<SavedChat>> FreshQueue(List<SavedChat> queue, TimeSpan age, CancellationToken ct)
+    {
+        if (Cfg.FolderChats.Count > 0 || SavedChats is not { } list || DateTime.Now - list.Saved < age) return queue;
+        if (_listTried is { } at && Environment.TickCount64 - at < ListTtl) return queue;
+        _listTried = Environment.TickCount64;
+        try { await Chats(true, ct); }
+        catch (RpcException e) when (!Errors.NeedsLogin(e))
+        {
+            Say($"Список чатов не обновился: {Errors.Text(e)}. Беру прежний.");
+            return queue;
+        }
+        if (SavedQueue() is not { Count: > 0 } fresh)
+        {
+            Say($"Папка «{Cfg.Folder}» теперь пустая или переименована. Пересылаю те же чаты, что и раньше; чтобы это изменить, выберите папку заново.");
+            return queue;
+        }
+        var added = fresh.Where(c => queue.All(q => q.Id != c.Id)).Select(c => $"«{c.Name}»").ToList();
+        if (added.Count > 0) Say($"В папке «{Cfg.Folder}» новые чаты: {string.Join(", ", added)}. Пересылаю и их.");
+        return fresh;
+    }
+
     // ---------------------------------------------------------------- живой режим
+
+    private const double Retry = 300;   // пауза после ошибки в живом режиме, с
+    private const int ManyFails = 3;
+    private static readonly TimeSpan ListAge = TimeSpan.FromDays(1);
 
     /// <summary>Досылает всё старое, а потом раз в LiveInterval проверяет новое. Проверка — та же пересылка, поэтому работают
     /// все фильтры и прогресс, а пришедшее во время обрыва не теряется. Работает до «Стоп» или до остановки из-за чата.</summary>
@@ -210,37 +249,67 @@ public sealed partial class Engine
         }
         Say($"Живой режим: {what} → {dst.Title}. Сначала дошлю ещё не пересланное, затем буду проверять новое каждые {Fmt.Duration(Cfg.LiveInterval)}.");
         var opened = new Dictionary<long, Chat>();
-        var total = 0;
-        for (var quiet = false; ; quiet = true)
+        var (total, fails) = (0, 0);
+        // Пока досылается старое, компьютер не спит; дальше — как решено в настройках
+        IDisposable? awake = Awake();
+        try
         {
-            string? stopped;
-            try
+            for (var quiet = false; ; quiet = true)
             {
-                if (src != null)
+                string? stopped = null, trouble = null;
+                try
                 {
-                    var r = await ForwardAll(src, await Targets(dst, ct), ct, quiet: quiet, live: true);
-                    (total, stopped) = (total + r.Sent, r.Stopped);
+                    if (src != null)
+                    {
+                        var r = await ForwardAll(src, await Targets(dst, ct, quiet), ct, quiet: quiet, live: true);
+                        (total, stopped) = (total + r.Sent, r.Stopped);
+                    }
+                    else
+                    {
+                        queue = await FreshQueue(queue!, ListAge, ct);
+                        var r = await Batch(folder, queue, dst, ct, quiet, live: true, opened);
+                        (total, stopped) = (total + r.Sent, r.Stopped);
+                    }
+                }
+                catch (ProtectedSourceException e) { stopped = e.Message; }
+                catch (RpcException e) when (Errors.AsStop(e) is { } s) { stopped = "источник: " + s.Message; }
+                catch (Exception e) when (!(e is OperationCanceledException && ct.IsCancellationRequested) && !Errors.NeedsLogin(e) && e is not BrokenFileException)
+                {
+                    _log("Живой режим: " + e);
+                    trouble = e is RpcException r ? Errors.Text(r) : e.Message.TrimEnd('.');
+                    // Причина могла быть в устаревших данных о чатах
+                    opened.Clear();
+                    _targets.Clear();
+                }
+                if (stopped != null)
+                {
+                    _out.EndProgress();
+                    Say($"Живой режим ОСТАНОВЛЕН: {stopped}. Переслано за сеанс: {total}.");
+                    await Notify($"⚠️ Живой режим остановлен: {stopped}\n{what} → {dst.Title}, переслано за сеанс: {total}.", ct);
+                    return;
+                }
+                var wait = Math.Max(10, Cfg.LiveInterval);
+                if (trouble != null)
+                {
+                    wait = Math.Max(wait, Retry);
+                    _out.EndProgress();
+                    Say($"Ошибка живого режима: {trouble}. Повторю через {Fmt.Duration(wait)}, ничего не потеряется.");
+                    if (++fails == ManyFails) await Notify($"⚠️ Живой режим не может пересылать: {trouble}\n{what} → {dst.Title}. Программа продолжает пробовать, но лучше посмотреть, в чём дело.", ct);
                 }
                 else
                 {
-                    var r = await Batch(folder, queue!, dst, ct, quiet, live: true, opened);
-                    (total, stopped) = (total + r.Sent, r.Stopped);
+                    if (fails > 0) Say("Живой режим снова работает.");
+                    if (fails >= ManyFails) await Notify($"✅ Живой режим снова работает: {what} → {dst.Title}.", ct);
+                    fails = 0;
+                    if (!Cfg.LiveAwake) { awake?.Dispose(); awake = null; }
                 }
+                var (at, sent) = (DateTime.Now, total);
+                (_checked, _checkIn, BetweenChecks) = (Environment.TickCount64, wait, true);
+                try { await Wait(wait, left => _out.Status($"Живой режим: {(trouble == null ? "проверено" : "ошибка")} в {at:HH:mm:ss}, переслано за сеанс: {sent}. Следующая проверка через {left}"), ct); }
+                finally { BetweenChecks = false; }
             }
-            catch (ProtectedSourceException e) { stopped = e.Message; }
-            catch (RpcException e) when (Errors.AsStop(e) is { } s) { stopped = "источник: " + s.Message; }
-            if (stopped != null)
-            {
-                _out.EndProgress();
-                Say($"Живой режим ОСТАНОВЛЕН: {stopped}. Переслано за сеанс: {total}.");
-                await Notify($"⚠️ Живой режим остановлен: {stopped}\n{what} → {dst.Title}, переслано за сеанс: {total}.", ct);
-                return;
-            }
-            var (at, sent) = (DateTime.Now, total);
-            (_checked, BetweenChecks) = (Environment.TickCount64, true);
-            try { await Wait(Math.Max(10, Cfg.LiveInterval), left => _out.Status($"Живой режим: проверено в {at:HH:mm:ss}, переслано за сеанс: {sent}. Следующая проверка через {left}"), ct); }
-            finally { BetweenChecks = false; }
         }
+        finally { awake?.Dispose(); }
     }
 
     // ---------------------------------------------------------------- уведомления

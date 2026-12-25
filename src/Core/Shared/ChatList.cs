@@ -17,7 +17,9 @@ public sealed record SavedChat(
     [JsonIgnore] public bool IsBot => Kind == "бот";
 }
 
-public sealed record SavedFolder([property: JsonPropertyName("title")] string Title, [property: JsonPropertyName("chats")] List<long> Chats);
+/// <param name="Unread">папка показывает только чаты с непрочитанным: её состав меняется сам собой</param>
+public sealed record SavedFolder([property: JsonPropertyName("title")] string Title, [property: JsonPropertyName("chats")] List<long> Chats,
+    [property: JsonPropertyName("unread")] bool Unread = false);
 
 /// <summary>Список групп, каналов, ботов и папок. Загружать его из Telegram долго, поэтому он хранится в файле.</summary>
 public sealed class ChatList
@@ -67,7 +69,8 @@ public sealed class ChatList
             var ids = known.Where(k => pinned.Contains(k.C.Id) || include.Contains(k.C.Id)   // «всегда показывать» сильнее исключений
                                        || !exclude.Contains(k.C.Id) && f is DialogFilter df && Matches(df, k.D, k.I))
                 .Select(k => k.C.Id).OrderBy(id => pinned.IndexOf(id) is >= 0 and var i ? i : int.MaxValue).ToList();
-            list.Folders.Add(new(string.IsNullOrEmpty(f.Emoticon) ? f.Title.text : $"{f.Emoticon} {f.Title.text}", ids));
+            list.Folders.Add(new(string.IsNullOrEmpty(f.Emoticon) ? f.Title.text : $"{f.Emoticon} {f.Title.text}", ids,
+                (f as DialogFilter)?.flags.HasFlag(DialogFilter.Flags.exclude_read) == true));
         }
         return list;
     }
@@ -96,6 +99,23 @@ public sealed class ChatList
 public sealed class ChatBook(string path)
 {
     public ChatList? List { get => field ??= ChatList.Load(path); private set; }
+
+    /// <summary>Id выбранных чатов: они остаются в списке, даже если среди ваших чатов их нет (открыты по ссылке).</summary>
+    public Func<IEnumerable<long>>? InUse { get; set; }
+
+    /// <summary>Список заново загружен из Telegram.</summary>
+    public void Replace(ChatList list)
+    {
+        if (List is { } old)
+        {
+            foreach (var id in InUse?.Invoke() ?? [])
+                if (list.ById(id) == null && old.ById(id) is { } c) list.Chats.Add(c);
+            // Прочитанный чат пропал бы из такой папки вместе с тем, что ещё не переслано
+            foreach (var f in list.Folders.Where(f => f.Unread))
+                f.Chats.AddRange((old.Folders.FirstOrDefault(o => o.Title == f.Title)?.Chats ?? []).Where(i => !f.Chats.Contains(i) && list.ById(i) != null).ToList());
+        }
+        Save(list);
+    }
 
     public void Save(ChatList list)
     {

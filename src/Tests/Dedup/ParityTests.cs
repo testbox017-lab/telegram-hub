@@ -58,16 +58,26 @@ public sealed class ParityTests
         var (files, source) = (Files(c.GetProperty("files")), Files(c.GetProperty("source")));
         var kinds = c.GetProperty("kinds").EnumerateArray().Select(k => Kinds.Parse(k.GetString()!)!.Value).ToHashSet();
         var (loose, caps, keep) = (c.GetProperty("loose").GetBoolean(), c.GetProperty("caps").GetBoolean(), Enum.Parse<Keep>(c.GetProperty("keep").GetString()!, true));
+        // Одно намеренное отличие от версии на Python: голосовые, музыку, файлы и стикеры сравниваем только по ID.
+        // Поэтому сами группы и пары сверяем без них, а решения о найденном — по группам версии на Python, полностью
+        bool Differs(Entry e) => loose && Match.OnlyById(e.Kind) && !e.Kind.IsText();
+        var theirs = c.GetProperty("groups").EnumerateArray().Select(Ints).ToList();
         var groups = Match.Groups(files, kinds, loose, Cfg);
-        Assert.Equal(Show(c.GetProperty("groups").EnumerateArray().Select(Ints)), Show(groups));
-        var plan = Match.Plan(groups, files, keep, caps);
+        Assert.Equal(Show(theirs.Where(g => !Differs(files[g.First()]))), Show(groups.Where(g => !Differs(files[g[0]]))));
+        Assert.All(groups.Where(g => Differs(files[g[0]])), g => Assert.Single(g.Select(i => files[i].Fid).Distinct()));
+        var plan = Match.Plan(theirs.Select(g => g.ToList()), files, keep, caps);
         Assert.Equal(Rows(c.GetProperty("plan")), Rows(plan));
         Assert.Equal(Ints(c.GetProperty("fill")), Match.PhotosToFill(files, kinds, loose));
         Assert.Equal(Ints(c.GetProperty("albums")), Match.AlbumsToFill(plan.Select(p => p.Dup), files));
         var cross = Match.Cross(source, files, kinds, loose, Cfg);
-        Assert.Equal(Show(c.GetProperty("cross").EnumerateObject().Select(p => Ints(p.Value).Prepend(int.Parse(p.Name)))), Show(cross.Select(p => p.Value.Prepend(p.Key))));
-        Assert.Equal(Rows(c.GetProperty("planCross")), Rows(Match.PlanCross(cross.ToDictionary(p => p.Key, p => p.Value[0]), source, files, caps)));
-        Assert.All(c.GetProperty("pairs").EnumerateArray(), p => Assert.Equal(p[2].GetBoolean(), Match.Same(files[p[0].GetInt32()], files[p[1].GetInt32()], Cfg)));
+        var theirCross = c.GetProperty("cross").EnumerateObject().ToDictionary(p => int.Parse(p.Name), p => Ints(p.Value).ToList());
+        Assert.Equal(Show(theirCross.Where(p => !Differs(source[p.Key])).Select(p => p.Value.Prepend(p.Key))), Show(cross.Where(p => !Differs(source[p.Key])).Select(p => p.Value.Prepend(p.Key))));
+        Assert.Equal(Rows(c.GetProperty("planCross")), Rows(Match.PlanCross(theirCross.ToDictionary(p => p.Key, p => p.Value[0]), source, files, caps)));
+        Assert.All(c.GetProperty("pairs").EnumerateArray(), p =>
+        {
+            var (a, b) = (files[p[0].GetInt32()], files[p[1].GetInt32()]);
+            Assert.Equal(p[2].GetBoolean() && (a.Fid == b.Fid || !Match.OnlyById(a.Kind)), Match.Same(a, b, Cfg));
+        });
     }
 
     [Fact]

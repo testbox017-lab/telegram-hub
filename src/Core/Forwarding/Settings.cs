@@ -49,6 +49,8 @@ public sealed class Settings
     public bool AutoFolder { get; set; }
     public bool AutoLive { get; set; }
     public double LiveInterval { get; set; } = 60;
+    /// <summary>Не давать компьютеру заснуть и в живом режиме. Обычная пересылка не даёт никогда.</summary>
+    public bool LiveAwake { get; set; }
     /// <summary>Запускать пересылку при входе в Windows.</summary>
     public bool AtLogon { get; set; }
 

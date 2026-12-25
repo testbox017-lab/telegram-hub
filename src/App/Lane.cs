@@ -82,6 +82,7 @@ public sealed class Lane(Shell shell, Topic topic) : F.IOutput, D.IOutput
     public void Status(string text) => Status(null, text);
     void F.IOutput.EndProgress() => Status(0, "");
     public void Progress(double? fraction, string note) => Status(fraction, note);
+    /// <summary>Общее для обеих частей.</summary>
     public void KeepAwake(bool on) => shell.Window.Post(() => Sleep.Prevent(on));
 
     private void Status(double? fraction, string text) => shell.Window.Post(() =>

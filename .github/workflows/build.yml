@@ -48,6 +48,7 @@ jobs:
       - name: Обновление на настоящих .exe
         run: |
           dotnet publish src/App -c Release -p:PublishSingleFile=true -p:DebugType=none -o app
+          Copy-Item app stuck -Recurse
           dotnet publish src/App -c Release -p:PublishSingleFile=true -p:DebugType=none -p:Version=99.0.0 -o feed
           Move-Item feed/TelegramHub.exe feed/TelegramHub-99.0.0.exe
           $sha = (Get-FileHash feed/TelegramHub-99.0.0.exe -Algorithm SHA256).Hash
@@ -57,6 +58,7 @@ jobs:
           $key = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('0' * 32), $null, 'CurrentUser'))
           # Наблюдение с входа в Windows: программа остаётся в трее
           @{ ApiId = 1; ApiHashProtected = $key; Dedup = @{ WatchAtLogon = $true } } | ConvertTo-Json | Set-Content app/settings.json
+          Copy-Item app/settings.json stuck/settings.json
           $env:HUB_UPDATE_SOURCE = 'http://127.0.0.1:8123/'
           Start-Process app/TelegramHub.exe -ArgumentList '--logon'
           $done = $false
@@ -69,8 +71,20 @@ jobs:
           $run = @(Get-Process TelegramHub* -ErrorAction Ignore)
           "Запущено копий: $($run.Count)"
           $run | Stop-Process -Force
+          if (-not $done -or $run.Count -ne 1 -or -not (Test-Path app/TelegramHub.old.exe)) { Stop-Process $web; throw 'Обновление не прошло' }
+
+          # Заменить файл нельзя: прежняя версия открывается снова и не пробует ставить обновление без конца
+          New-Item stuck/TelegramHub.old.exe -ItemType Directory | Out-Null
+          Start-Process stuck/TelegramHub.exe -ArgumentList '--logon'
+          foreach ($i in 1..30) { Start-Sleep 2; if ((Get-Content stuck/telegram.log -Raw -ErrorAction Ignore) -match 'Новая версия не установилась') { break } }
+          Start-Sleep 25   # новая попытка началась бы через 5 секунд после запуска
+          Get-Content stuck/telegram.log
+          $tries = @(Select-String 'Обновление не установилось' stuck/telegram.log).Count
+          $run = @(Get-Process TelegramHub* -ErrorAction Ignore)
+          "Попыток: $tries, запущено копий: $($run.Count)"
+          $run | Stop-Process -Force
           Stop-Process $web
-          if (-not $done -or $run.Count -ne 1 -or -not (Test-Path app/TelegramHub.old.exe)) { throw 'Обновление не прошло' }
+          if ($tries -ne 1 -or $run.Count -ne 1 -or (Get-Item stuck/TelegramHub.exe).VersionInfo.FileVersion -like '99.*') { throw 'После неудачного обновления программа повела себя неверно' }
 
   shots:   # снимки с выдуманными данными кладёт в ветку shots, каждый раз заново
     runs-on: windows-latest
