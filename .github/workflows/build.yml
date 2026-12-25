@@ -109,3 +109,18 @@ jobs:
           git add -- *.png speed.txt
           git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "Снимки ${GITHUB_SHA::7}"
           git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" shots
+
+  release:   # только запуск вручную: кладёт проверенный .exe в ветку updates, оттуда программа обновляется сама
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [test, exe, update, shots]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: TelegramHub, path: exe }
+      - name: Выпуск
+        env: { TOKEN: "${{ github.token }}" }
+        run: bash src/release.sh

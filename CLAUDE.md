@@ -32,6 +32,6 @@ SDK на ПК нет: всё собирает GitHub Actions (`.github/workflows
 На Linux SQLite для тестов подменить: папка со ссылкой `libwinsqlite3.so` на `libsqlite3.so` в `LD_LIBRARY_PATH`, затем `dotnet test src/Tests`. `App` и `Shots` на Linux только компилируются.
 
 ## Выпуск
-Поднять `<Version>`, загрузить в `main`, дождаться успешной сборки, затем `bash src/release.sh`. Скрипт кладёт `.exe` и `update.json` в ветку `updates`, оттуда программа обновляется сама. Работает, только пока хранилище открыто всем. Кто может писать в эту ветку, тот запускает код на ПК.
+Поднять `<Version>`, загрузить в `main`, дождаться успешной сборки, затем запустить её вручную (Actions, «Сборка», Run workflow): `gh api -X POST repos/testbox017-lab/telegram-hub/actions/workflows/build.yml/dispatches -f ref=main`. Когда проверки прошли, задание `release` (`src/release.sh`) кладёт `.exe` и `update.json` в ветку `updates`, оттуда программа обновляется сама. Работает, только пока хранилище открыто всем. Кто может писать в эту ветку, тот запускает код на ПК.
 
 Значки рисует `src/App/make_icons.py` (нужен Pillow).
