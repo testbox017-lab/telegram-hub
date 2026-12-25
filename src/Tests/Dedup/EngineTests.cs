@@ -216,6 +216,53 @@ public sealed class CheckTests : EngineTest
     }
 
     [Fact]
+    public async Task AlbumOutsideTheWindowIsMarkedWhole()
+    {
+        // Альбом 6 повторяет альбом 5, а в окно помещается только группа с первой его половиной
+        Put(Group, Msg(1, "было", Photo(1), album: 5), Msg(2, media: Photo(2), album: 5), Msg(3, "стало", Photo(1), album: 6), Msg(4, media: Photo(2), album: 6));
+        Review Open() { var e = New(); e.Cfg.MaxGroups = 1; return e.ReviewReport(Group)!; }
+        await New().Check(Group, false, None);
+        var review = Open();
+        Assert.Equal((1, 1, 0, 0), (review.Groups.Count, review.Hidden, review.ToDelete, review.UnseenToDelete));
+        var seen = review.Groups[0].Items.Single(i => i.Id == 3);
+        void Mark() { foreach (var i in review.Captions(review.Groups)) i.Delete = true; }
+        Assert.Equal([3, 4], review.Captions(review.Groups).Select(i => i.Id).Order());
+        Mark();
+        Assert.Equal((2, 1), (review.ToDelete, review.UnseenToDelete));
+        review.Unmark(seen);   // вместе с видимой частью снимается и невидимая
+        Assert.Equal((0, 0), (review.ToDelete, review.UnseenToDelete));
+
+        // Сохранённая отметка за пределами окна видна в счёте и при следующем открытии, и снять её можно
+        Mark();
+        New().SaveReview(review);
+        review = Open();
+        Assert.Equal((2, 1), (review.ToDelete, review.UnseenToDelete));
+        review.Unmark(review.Groups[0].Items.Single(i => i.Id == 3));
+        New().SaveReview(review);
+        Assert.Equal(0, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([3, 4], New().LoadKept(Group.Id).Order());
+
+        New().SaveKept(Group.Id, []);
+        await New().Check(Group, false, None);
+        review = Open();
+        Mark();
+        New().SaveReview(review);
+        Assert.Equal(2, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2], Ids(Group).Order());
+    }
+
+    [Fact]
+    public async Task AlbumAmongTooManyCopiesIsMarkedWhole()
+    {
+        // У второй половины альбома 70 копий: до неё показ в группе не доходит
+        Put(Group, [Msg(1, media: Photo(1)), Msg(2, media: Photo(2)), .. Enumerable.Range(3, 70).Select(i => Msg(i, media: Photo(2))), Msg(100, "своё", Photo(1), album: 6), Msg(101, media: Photo(2), album: 6)]);
+        await New().Check(Group, false, None);
+        var review = New().ReviewReport(Group)!;
+        Assert.DoesNotContain(review.Groups.SelectMany(review.Shown), i => i.Id == 101);
+        Assert.Equal([100, 101], review.Captions(review.Groups).Select(i => i.Id).Order());
+    }
+
+    [Fact]
     public async Task OldReportAsksFirst()
     {
         Put(Group, Msg(1, media: Video(10)), Msg(2, media: Video(10)));

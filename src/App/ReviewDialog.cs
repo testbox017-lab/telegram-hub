@@ -7,7 +7,6 @@ namespace Hub.App;
 public static class ReviewDialog
 {
     private const int PageSize = 20;
-    private const int MaxTiles = 60;   // у одной ссылки или картинки бывают сотни копий
 
     /// <summary>Загрузка картинок; в снимках экранов — поддельная.</summary>
     public delegate Task Loader(IReadOnlyList<int> ids, Action<int, byte[]?, D.Picture> show, Action<string> note, CancellationToken ct);
@@ -29,25 +28,20 @@ public static class ReviewDialog
         Button back = null!, next = null!;
 
         IEnumerable<D.ReviewGroup> OnPage() => review.Groups.Skip(page * PageSize).Take(PageSize);
-        List<D.ReviewItem> Shown(D.ReviewGroup g) => review.Similar ? g.Items : [.. g.Items.Take(MaxTiles)];
-        // Альбом отмечаем только целиком: он может лежать на двух страницах, а может и не поместиться в просмотр
+        List<D.ReviewItem> Shown(D.ReviewGroup g) => review.Shown(g);
         var visible = review.Groups.SelectMany(Shown).ToList();
-        var albums = visible.Where(i => i.Album.Count > 0).ToLookup(i => i.Album.Id);
-        bool Fits(D.ReviewItem i) => i.Album.Count == 0 || albums[i.Album.Id].Count() == i.Album.Count;
-        List<D.ReviewItem> Captions(IEnumerable<D.ReviewGroup> groups) =>
-            [.. groups.SelectMany(Shown).Where(i => i.OwnCaption && Fits(i)).SelectMany(i => i.Album.Count == 0 ? [i] : albums[i.Album.Id]).Distinct().Where(i => !i.Delete)];
         List<D.ReviewItem> Parts(IEnumerable<D.ReviewGroup> groups) => [.. groups.SelectMany(Shown).Where(i => i.AlbumPart && !i.Delete)];
         // Кнопки с числом: сколько ещё можно отметить
         var marks = new List<(Button Button, string Name, Func<List<D.ReviewItem>> Items)>();
         string Left()
         {
-            var (kept, cut) = (visible.Count(i => i.Kept && !i.Delete), visible.Count(i => i.OwnCaption && !i.Delete && !Fits(i)));
-            var why = ((string[])[kept > 0 ? $"вы решили оставить {kept}" : "", cut > 0 ? $"из не поместившихся сюда альбомов {cut}" : ""]).Where(x => x != "");
-            return string.Join(", ", why) is { Length: > 0 } x ? $"\nКнопки не отмечают: {x}. Их можно отметить вручную." : "";
+            var kept = visible.Count(i => i.Kept && !i.Delete);
+            return kept > 0 ? $"\nКнопки не отмечают: вы решили оставить {kept}. Их можно отметить вручную." : "";
         }
         void Count()
         {
-            info.Text = $"Отмечено к удалению: {review.ToDelete}" + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "") + Left();
+            var unseen = review.UnseenToDelete;
+            info.Text = $"Отмечено к удалению: {review.ToDelete}" + (unseen > 0 ? $", из них в этом окне не видно: {unseen}" : "") + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "") + Left();
             foreach (var (b, name, items) in marks) (b.Content, b.IsEnabled) = ($"{name} ({items().Count})", items().Count > 0);
         }
 
@@ -62,7 +56,7 @@ public static class ReviewDialog
                 g.Seen = true;
                 var row = Ui.Row(Shown(g).Select(Tile));
                 var card = Ui.Column(Ui.Text(g.Title, 14, true).With(bottom: 6), row);
-                if (g.Items.Count > Shown(g).Count) card.Children.Add(Ui.Small($"И ещё копий: {g.Items.Count - Shown(g).Count}. Их отметки не изменятся."));
+                if (g.Items.Count > Shown(g).Count) card.Children.Add(Ui.Small($"И ещё копий: {g.Items.Count - Shown(g).Count}, они здесь не показаны."));
                 column.Children.Add(Ui.Card(card).With(bottom: 10));
             }
             scroll.ScrollToTop();
@@ -83,7 +77,8 @@ public static class ReviewDialog
             void Frame() => frame.SetResourceReference(Border.BorderBrushProperty, i.Delete ? "SystemFillColorCriticalBrush" : i.Locked && !i.Guarded ? "SystemFillColorSuccessBrush" : "ControlStrokeColorDefaultBrush");
             void Set(bool on)
             {
-                (i.Delete, check.IsChecked, changed) = (on, on, true);
+                if (on) i.Delete = true; else review.Unmark(i);
+                (check.IsChecked, changed) = (on, true);
                 Frame();
                 Count();
             }
@@ -139,7 +134,8 @@ public static class ReviewDialog
         void Go(int by) { page += by; Fill(); }
         void Mark(bool on)
         {
-            foreach (var i in OnPage().SelectMany(Shown).Where(i => !i.Locked && (!on || i.Note == ""))) i.Delete = on;
+            foreach (var i in OnPage().SelectMany(Shown).Where(i => !i.Locked && (!on || i.Note == "")))
+                if (on) i.Delete = true; else review.Unmark(i);
             changed = true;
             Fill();
         }
@@ -175,7 +171,7 @@ public static class ReviewDialog
         var left = Ui.Row(back, next, where.With(right: 16, bottom: 8), Ui.Button("Снять отметки на странице", () => Mark(false)));
         if (!review.Similar) left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
         bar.Children.Add(review.Similar ? left : Ui.Column(left,
-            MarkRow("Отметить дубли со своей подписью:", Captions, "Дубли, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечается, только если он повторился целиком."),
+            MarkRow("Отметить дубли со своей подписью:", review.Captions, "Дубли, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечается, только если он повторился целиком, и сразу весь: даже те его части, которые в это окно не поместились.\nСнимите отметку с любой его части, и невидимые тоже останутся."),
             MarkRow("Отметить части альбомов:", Parts, "Дубли из альбомов, которые повторились не целиком.\nПосле удаления от такого альбома останутся только неповторившиеся сообщения.")));
         var body = new DockPanel();
         foreach (var (e, d) in ((FrameworkElement, Dock)[])[(hint.With(bottom: 10), Dock.Top), (info.With(top: 4), Dock.Bottom), (waiting.With(top: 4), Dock.Bottom), (bar, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }

@@ -43,7 +43,7 @@ internal static class Shots
         {
             ApiId = 1, ApiHash = "x",
             Forward = new() { Folder = "📚 Чтение", Copy = true, SkipDuplicates = true, Source = 1, Target = 10, Exclude = ["реклама"], OldFolder = old, Routes = [new() { Chat = 5, Title = "Только видео", Types = ["video", "gif"] }] },
-            Dedup = new() { Chat = group.Id, Types = [D.Kind.Photo, D.Kind.Video, D.Kind.Gif], Trash = -1000000000009, OldFolder = oldDedup, SimilarPremark = true, AutoDelete = true, LookFirst = true },
+            Dedup = new() { Chat = group.Id, Types = [D.Kind.Photo, D.Kind.Video, D.Kind.Gif], Trash = -1000000000009, OldFolder = oldDedup, SimilarPremark = true, AutoDelete = true, LookFirst = true, MaxGroups = 234 },
         };
 
         var report = new D.Table(Path.Combine(data, $"duplicates_report_{group.Id}.csv"), "Тип", "ID дубля", "Дата", "Размер, МБ", "Длительность, с", "ID оригинала", "Ссылка на оригинал", "Ссылка на дубль", "Имя файла", "Подпись", "Удалить");
@@ -53,6 +53,9 @@ internal static class Shots
             var why = i % 7 == 3 ? D.Planned.OwnCaption : i % 11 == 5 ? D.Planned.PartOfAlbum : i % 13 == 4 ? D.Planned.Stays + "на него ответили" : i == 1 ? D.Planned.Stays + "закреплено" : "";
             report.Rows.Add([i % 6 < 3 ? "фото" : "видео", $"{50000 + i}", "2026-12-23 18:05", i % 6 < 3 ? "0,21" : "14,80", "0", $"{orig}", group.Link(orig), group.Link(50000 + i), i % 6 < 3 ? "" : "Поездка в горы, день второй.mp4", why, why == "" ? "да" : ""]);
         }
+        // Вторая половина этих альбомов в окно просмотра не помещается; первый уже отмечен целиком
+        report.Rows[3][^1] = "да";
+        for (var i = 3; i < 700; i += 70) report.Rows.Add(["фото", $"{90000 + i}", "2026-12-23 18:05", "0,21", "0", $"{80000 + i}", group.Link(80000 + i), group.Link(90000 + i), "", D.Planned.PartOfAlbum, i == 3 ? "да" : ""]);
         report.Save(_ => { });
         var known = new D.Cache { LastId = 60000 };   // часть дублей со своей подписью лежит в альбомах
         for (var i = 3; i < 700; i += 35) foreach (var id in (int[])[50000 + i, 90000 + i]) known.Files[id] = new(D.Kind.Photo, id, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "", i);
