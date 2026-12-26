@@ -39,6 +39,8 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
     /// <summary>Пауза между запросами; в тестах — без ожидания.</summary>
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
     public Random Random { get; init; } = Random.Shared;
+    /// <summary>Часы; в тестах их переводят вперёд.</summary>
+    public Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
 
     private Store Store => new(_dir, Cfg.RecheckHours, Random);
     private List<string>? _heard;   // строки одного действия: для ответа в «Избранное»
@@ -72,6 +74,8 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
         ct.ThrowIfCancellationRequested();
         return request().WaitAsync(CallTimeout);
     }, ct);
+
+    private sealed class Requests(Engine e, CancellationToken ct) : IRequests { public Task<T> Call<T>(Func<Task<T>> request) => e.Call(request, ct); }
 
     private async Task<T> Repeat<T>(Func<Task<T>> attempt, CancellationToken ct)
     {
@@ -153,7 +157,7 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
     {
         if (!refresh && SavedChats is { } saved) return saved;
         Say("Загружаю из Telegram список групп и каналов…");
-        var list = await Repeat(() => _tg.LoadChats().WaitAsync(TimeSpan.FromMinutes(10), ct), ct);
+        var list = await _tg.LoadChats(new Requests(this, ct));
         Book.Replace(list);
         Say($"Загружено групп и каналов: {list.Chats.Count(c => !c.IsBot)}.");
         return list;
@@ -165,13 +169,32 @@ public sealed partial class Engine(ITelegram tg, Settings cfg, string dir, IOutp
         if (id == 0) return null;
         var saved = (await Chats(false, ct)).ById(id) ?? (await Chats(true, ct)).ById(id);
         if (saved == null) { Say($"Группа {id} не найдена в вашем списке. Выберите её заново."); return null; }
+        return await Open(saved.Peer, saved.Name, ct);
+    }
+
+    /// <summary>Та же группа со свежими правами: их могли дать или забрать, а саму группу преобразовать. Не открылась — прежние сведения.</summary>
+    public async Task<Chat> Refresh(Chat chat, CancellationToken ct) => await Open(chat.Peer, chat.Title, ct) ?? chat;
+
+    private async Task<Chat?> Open(InputPeer peer, string name, CancellationToken ct)
+    {
         try
         {
-            if (await Call(() => _tg.Open(saved.Peer), ct) is { } chat) return chat;
-            Say($"Не удалось открыть «{saved.Name}»: Telegram её не нашёл.");
+            if (await Call(() => _tg.Open(peer), ct) is not { } chat) Say($"Не удалось открыть «{name}»: Telegram её не нашёл.");
+            else return chat.MovedTo != null && await Call(() => _tg.Open(chat.MovedTo), ct) is { } moved ? Moved(chat, moved) : chat;
         }
-        catch (RpcException e) when (!Errors.NeedsLogin(e)) { Say($"Не удалось открыть «{saved.Name}»: {Errors.Text(e)}."); }
+        catch (RpcException e) when (!Errors.NeedsLogin(e)) { Say($"Не удалось открыть «{name}»: {Errors.Text(e)}."); }
         return null;
+    }
+
+    /// <summary>Обычную группу Telegram мог преобразовать в супергруппу: у неё новый id и своя история. Переходим на новую.</summary>
+    private Chat Moved(Chat old, Chat now)
+    {
+        if (Cfg.Chat == old.Id) Cfg.Chat = now.Id;
+        if (Cfg.Trash == old.Id) Cfg.Trash = now.Id;
+        Book.Moved(old.Id, new(now.Id, now.Title, now.KindName, now.RawId, now.AccessHash));
+        saveSettings();
+        Say($"Группа «{old.Title}» стала супергруппой. Переключаюсь на неё: Telegram ведёт её историю заново, поэтому отчёт тоже нужен новый.");
+        return now;
     }
 
     /// <summary>Сообщение себе в «Избранное». Сбой не останавливает работу.</summary>

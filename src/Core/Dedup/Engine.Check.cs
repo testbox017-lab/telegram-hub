@@ -159,7 +159,7 @@ public sealed partial class Engine
             .Where(p => freshA.Contains(p.Value[0]) || knownA.GetValueOrDefault(p.Value[0]) != null).ToDictionary(p => p.Key, p => p.Value[0]);
 
         bool StillSame(int dup, int orig) => b.Files.TryGetValue(dup, out var x) && a.Files.TryGetValue(orig, out var y)
-            && (Cfg.Loose ? Match.Same(x, y, Cfg) : x.Kind == y.Kind && x.Fid == y.Fid);
+            && (Cfg.Loose ? Match.Same(x, y, Cfg) : Match.Key(x, false) == Match.Key(y, false));
         async Task Reread(List<int> ids)
         {
             await Fetch(chat, ids, knownB, indexB, ct);

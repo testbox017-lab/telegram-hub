@@ -174,7 +174,7 @@ public class UnitTests : IDisposable
             asked.Add(id);
             return Task.FromResult<Messages_DialogsBase>(asked.Count switch { 1 => Page((1, 0), (2, 0), (3, 1), (4, 2)), 2 => Page((3, 1), (4, 2), (5, 0)), _ => Page() });
         });
-        Assert.Equal([0, 2, 5], asked);
+        Assert.Equal([0, 2, 5, 0], asked);   // в конце первая страница ещё раз: чат мог переехать наверх
         Assert.Equal(5, all.dialogs.Length);
     }
 

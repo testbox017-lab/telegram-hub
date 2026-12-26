@@ -20,7 +20,7 @@ public sealed class Journal : DockPanel
     public Journal()
     {
         var filter = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var (name, topic) in ((string, Topic?)[])[("Всё", null), ("Пересылка", Topic.Forward), ("Дубликаты", Topic.Dedup)])
+        foreach (var (name, topic) in ((string, Topic?)[])[("Всё", null), ("Пересылка", Topic.Forward), ("Дубликаты", Topic.Dedup), ("Подписки", Topic.Chats)])
         {
             var b = new RadioButton { Content = name, IsChecked = topic == null, GroupName = "journal", Style = Styles.Segment, FontSize = 13 };
             b.Checked += (_, _) => { _only = topic; Rebuild(); };

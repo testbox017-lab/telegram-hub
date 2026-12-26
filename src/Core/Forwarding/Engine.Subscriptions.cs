@@ -86,7 +86,7 @@ public sealed partial class Engine
     public async Task<SubscriptionList> Subscriptions(CancellationToken ct)
     {
         _out.Status("Загружаю из Telegram ваши каналы и группы…");
-        var loaded = await Repeat(() => _tg.LoadSubscriptions().WaitAsync(TimeSpan.FromMinutes(10), ct), 2, ct);
+        var loaded = await _tg.LoadSubscriptions(new Requests(this, ct));
         var folders = FolderInfo.From(loaded.Filters, loaded.List.Folders);   // до Replace: он дописывает в папки прежние чаты
         Book.Replace(loaded.List);
         var items = loaded.Subscriptions;

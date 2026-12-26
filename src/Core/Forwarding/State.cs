@@ -186,6 +186,20 @@ public sealed class SeenMedia(string path, Action<string> warn)
         return set;
     }
 
+    private const string Learned = "_learned";   // докуда дошёл прерванный просмотр получателей: «id:сообщение»
+
+    public int LearnedTo(long dst) => Data().GetValueOrDefault(Learned)?.Where(x => x.StartsWith($"{dst}:")).Select(x => int.TryParse(x.AsSpan(x.IndexOf(':') + 1), out var id) ? id : 0).DefaultIfEmpty().Max() ?? 0;
+
+    /// <summary>Записывает и сам список, и место. 0 — просмотрено всё.</summary>
+    public void SaveLearned(long dst, int upto)
+    {
+        if (!Data().TryGetValue(Learned, out var all)) all = [];
+        all.RemoveWhere(x => x.StartsWith($"{dst}:"));
+        if (upto > 0) all.Add($"{dst}:{upto}");
+        if (all.Count > 0) Data()[Learned] = all; else Data().Remove(Learned);
+        Save();
+    }
+
     public void MoveTarget(long oldId, long newId)
     {
         if (For(oldId).Count == 0) return;

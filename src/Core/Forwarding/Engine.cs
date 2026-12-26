@@ -111,6 +111,8 @@ public sealed partial class Engine
         }
     }
 
+    private sealed class Requests(Engine e, CancellationToken ct) : IRequests { public Task<T> Call<T>(Func<Task<T>> request) => e.Call(request, ct); }
+
     private async Task<T> Repeat<T>(Func<Task<T>> attempt, int floodExtra, CancellationToken ct)
     {
         for (var (trouble, drops) = (0, 0); ;)
@@ -191,7 +193,7 @@ public sealed partial class Engine
         if (!refresh && SavedChats is { } saved) return saved;
         Say("Загружаю из Telegram список групп, каналов, ботов и папок…");
         _out.Status("Загружаю список чатов…");
-        var list = await Repeat(() => _tg.LoadChats().WaitAsync(TimeSpan.FromMinutes(10), ct), 2, ct);
+        var list = await _tg.LoadChats(new Requests(this, ct));
         Book.Replace(list);
         var bots = list.Chats.Count(c => c.IsBot);
         Say($"Загружено: групп и каналов — {list.Chats.Count - bots}, ботов — {bots}, папок — {list.Folders.Count}.");

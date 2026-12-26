@@ -19,7 +19,7 @@ public interface ITelegram
     /// <summary>Id пользователя или канала по @имени; null — нет такого.</summary>
     Task<long?> ResolveId(string username);
     Task<Chat?> CreateChannel(string title, string about);
-    Task<ChatList> LoadChats();
+    Task<ChatList> LoadChats(IRequests via);
     /// <summary>Небольшая картинка сообщения (JPEG или WebP); null — нет.</summary>
     Task<byte[]?> Thumb(Message message);
 }

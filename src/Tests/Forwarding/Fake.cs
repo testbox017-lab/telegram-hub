@@ -82,7 +82,7 @@ public sealed class FakeTelegram : ITelegram
         Task.FromResult(peers.ToDictionary(Chat.FullId, p => Of(p).Select(m => m.ID).DefaultIfEmpty().Max()));
     public ChatList List = new();
     public int ListLoads;
-    public Task<ChatList> LoadChats() { ListLoads++; return Task.FromResult(List); }
+    public Task<ChatList> LoadChats(IRequests via) { ListLoads++; return Task.FromResult(List); }
     public Task<long> SelfId() => Task.FromResult(777L);
     public List<Subscription> Subs = [];
     public Dictionary<long, DateTime?> Joined = [];
@@ -92,7 +92,7 @@ public sealed class FakeTelegram : ITelegram
     public int FolderSaves;
     /// <summary>Папка записана, но ответа ещё нет (номер записи с 1).</summary>
     public Action<int>? AfterFolder;
-    public Task<LoadedSubscriptions> LoadSubscriptions() => Task.FromResult(new LoadedSubscriptions(List, [.. Subs], [.. Folders]));
+    public Task<LoadedSubscriptions> LoadSubscriptions(IRequests via) => Task.FromResult(new LoadedSubscriptions(List, [.. Subs], [.. Folders]));
     public Task<DateTime?> JoinedGroup(long chatId) => Joined.TryGetValue(chatId, out var at) ? Task.FromResult(at) : throw Error("CHAT_ID_INVALID");
     public Task<DialogFilterBase?[]> Filters() => Task.FromResult<DialogFilterBase?[]>([.. Folders]);
     public Task SaveFilter(DialogFilterBase filter)

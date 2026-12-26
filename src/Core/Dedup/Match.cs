@@ -24,7 +24,8 @@ public static class Match
     public static bool OnlyById(Kind k) => k.IsText() || k is Kind.Voice or Kind.Audio or Kind.Sticker or Kind.Document;
 
     public static CoarseKey Key(Entry e, bool loose) =>
-        !loose || OnlyById(e.Kind) ? new(e.Kind, e.Fid, 0, "")
+        // Одна и та же ссылка бывает под каждым постом: у ссылок сравниваем и текст
+        !loose || OnlyById(e.Kind) ? new(e.Kind, e.Fid, 0, e.Kind == Kind.Link ? e.Caption : "")
         : e.Kind == Kind.Photo ? new(e.Kind, e.Size, 0, "")
         : new(e.Kind, e.Size, e.Dur, "");
 
@@ -45,7 +46,7 @@ public static class Match
     /// <summary>Две записи — один и тот же файл по нынешним правилам? Для перепроверки пар перед удалением.</summary>
     public static bool Same(Entry? a, Entry? b, Settings s) =>
         a != null && b != null && a.Kind == b.Kind
-        && (a.Fid == b.Fid || !OnlyById(a.Kind) && Key(a, true) == Key(b, true) && FilesEqual(a, b, s));
+        && (Key(a, false) == Key(b, false) || !OnlyById(a.Kind) && Key(a, true) == Key(b, true) && FilesEqual(a, b, s));
 
     /// <summary>Группы одинаковых сообщений: id по возрастанию. Одиночные тоже (для статистики).</summary>
     public static List<List<int>> Groups(IReadOnlyDictionary<int, Entry> files, HashSet<Kind> kinds, bool loose, Settings s)
@@ -68,16 +69,17 @@ public static class Match
         return o;
     }
 
-    /// <summary>Делит грубую группу на группы настоящих дублей.</summary>
+    /// <summary>Делит грубую группу на группы настоящих дублей. Каждый дубль совпал с самим оригиналом, а не с другим дублем:
+    /// первое видео бывает похоже на второе, а второе на третье, хотя первое и третье разные.</summary>
     private static IEnumerable<List<int>> Split(List<int> ids, IReadOnlyDictionary<int, Entry> files, Settings s)
     {
-        var entries = ids.Select(i => files[i]).ToArray();
-        var parent = Enumerable.Range(0, ids.Count).ToArray();
-        int Find(int x) { while (parent[x] != x) x = parent[x] = parent[parent[x]]; return x; }
-        for (var i = 0; i < entries.Length; i++)
-            for (var j = i + 1; j < entries.Length; j++)
-                if (Find(i) != Find(j) && FilesEqual(entries[i], entries[j], s)) parent[Find(j)] = Find(i);
-        return Enumerable.Range(0, ids.Count).GroupBy(Find).Select(g => g.Select(i => ids[i]).ToList()).ToList();
+        for (var left = ids; left.Count > 0;)
+        {
+            var keep = PickKeep(left, files, s.Keep);
+            var same = left.ToLookup(i => i == keep || FilesEqual(files[keep], files[i], s));
+            yield return [.. same[true]];
+            left = [.. same[false]];
+        }
     }
 
     /// <summary>Старые записи фото без разрешения и превью, у которых есть фото того же размера: их нужно дочитать.</summary>

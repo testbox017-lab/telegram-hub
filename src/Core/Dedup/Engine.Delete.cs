@@ -203,8 +203,7 @@ public sealed partial class Engine
                     if (fails >= 3) throw new StopException("В корзину три раза подряд ничего не переслалось. Останавливаю удаление");
                     if (chunk.Length == 0) continue;
                 }
-                await DeleteBatch(chat, chunk, known, origOf, origChat, copies, trash, how, ct);
-                done.AddRange(chunk);
+                done.AddRange(await DeleteBatch(chat, chunk, known, origOf, origChat, copies, trash, how, ct));
                 Note($"Удалено {done.Count} из {ids.Count}", done.Count, ids.Count, began);
                 await Delay(TimeSpan.FromSeconds(Cfg.DeleteWait), ct);
             }
@@ -222,19 +221,31 @@ public sealed partial class Engine
     /// <summary>Прямо сейчас удаляются сообщения.</summary>
     public bool Deleting { get; private set; }
 
-    /// <summary>Одна пачка: удаление и запись в список удалённого.</summary>
-    private async Task DeleteBatch(Chat chat, int[] ids, Dictionary<int, MessageBase?> known, IReadOnlyDictionary<int, int> origOf, Chat origChat,
+    /// <summary>Одна пачка: удаление и запись в список удалённого. Возвращает те, которых в группе больше нет.</summary>
+    private async Task<int[]> DeleteBatch(Chat chat, int[] ids, Dictionary<int, MessageBase?> known, IReadOnlyDictionary<int, int> origOf, Chat origChat,
         Dictionary<int, int> copies, Chat? trash, string how, CancellationToken ct)
     {
-        var sent = false;
-        try { await Act(() => { sent = true; return _tg.Delete(chat.Peer, ids); }, ct); }
-        catch (Exception e) when (sent && e is not RpcException)
+        var (sent, answered, gone) = (false, false, ids);
+        try
+        {
+            var n = await Act(() => { sent = true; return _tg.Delete(chat.Peer, ids); }, ct);
+            answered = true;
+            if (n < ids.Length)
+            {
+                // Удалилось не всё, или первый ответ потерялся, а повтор уже ничего не нашёл: смотрим, что осталось
+                var left = (await Call(() => _tg.ById(chat.Peer, ids), ct)).Where(m => m is not (null or MessageEmpty)).Select(m => m.ID).ToHashSet();
+                gone = [.. ids.Where(i => !left.Contains(i))];
+                if (gone.Length < ids.Length) Say($"  Telegram не удалил {ids.Length - gone.Length}, они остались в группе.{(trash != null ? " Их копии уже в корзине." : "")}");
+            }
+        }
+        catch (Exception e) when (answered || sent && e is not RpcException)
         {
             // Ответа нет, но запрос мог успеть выполниться: записываем с пометкой
             AppendDeleted(chat, ids, known, origOf, origChat, copies, trash, Stats.Interrupted + " — возможно, удалено");
             throw;
         }
-        AppendDeleted(chat, ids, known, origOf, origChat, copies, trash, how);
+        if (gone.Length > 0) AppendDeleted(chat, gone, known, origOf, origChat, copies, trash, how);
+        return gone;
     }
 
     private static readonly string[] DeletedHead = ["Время удаления", "ID удалённого", "Дата сообщения", "Тип", "Размер, МБ", "Имя файла", "Текст",

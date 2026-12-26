@@ -4,6 +4,7 @@ namespace Hub.Dedup;
 
 public sealed partial class Engine
 {
+    private const double NotesRetry = 300;   // «Избранное» не прочиталось: через сколько секунд пробовать снова
     private const int Try = 3;                                             // сколько ранних копий проверять, если первую удалили
     private static readonly TimeSpan Fresh = TimeSpan.FromMinutes(10);     // без удаления оригинал так часто не перепроверяем
 
@@ -58,11 +59,32 @@ public sealed partial class Engine
 
     private sealed class Decision { public required Message M; public required Entry E; public int Orig; public string Why = "", Action = ""; }
 
-    private sealed class WatchCount { public int Seen, Found, Deleted; public bool Delete; }
+    private sealed class WatchCount
+    {
+        public int Seen, Found, Deleted;
+        public bool Delete;
+        private readonly Queue<(DateTime At, int Count)> _last = new();
+
+        public void Add(DateTime now, int count) { Deleted += count; _last.Enqueue((now, count)); }
+
+        /// <summary>Сколько удалено за последние сутки: по нему срабатывает стоп-кран.</summary>
+        public int LastDay(DateTime now)
+        {
+            while (_last.TryPeek(out var x) && now - x.At >= TimeSpan.FromDays(1)) _last.Dequeue();
+            return _last.Sum(x => x.Count);
+        }
+    }
 
     /// <summary>Следит за новыми сообщениями и сразу находит дубли. Старые сообщения только запоминаются: их разбирает обычная проверка.</summary>
     /// <param name="delete">false — только записывать найденное</param>
     public async Task Watch(Chat chat, bool delete, CancellationToken ct)
+    {
+        // Группа стала супергруппой: наблюдаем за новой
+        while (await WatchOne(chat, delete, ct) is { } moved) (chat, delete) = (moved, WatchDeletes);
+    }
+
+    /// <summary>Возвращает группу, на которую нужно перейти; null — наблюдение закончено.</summary>
+    private async Task<Chat?> WatchOne(Chat chat, bool delete, CancellationToken ct)
     {
         if (Cfg.TypeSet.Count == 0) throw new StopException("Не выбран ни один тип сообщений");
         if (delete && Cfg.LookFirst)
@@ -81,7 +103,9 @@ public sealed partial class Engine
         var w = new Watched((await Scan(chat, false, ct)).Cache, Cfg);
         var (n, held, started, remote) = (new WatchCount { Delete = delete }, new HashSet<long>(), Environment.TickCount64, new Remote());
         var (saved, told) = (started, started);
-        var notes = Cfg.RemoteCommands ? await TopId(InputPeer.Self, ct) : 0;
+        var (notes, notesFrom, opened) = ((int?)null, 0L, started);
+        await Notes(async () => notes = await TopId(InputPeer.Self, ct));
+        WatchDeletes = delete;
         if (Cfg.RemoteCommands) Say("Командовать можно с телефона: напишите себе в «Избранное» слово «помощь».");
         _autoAsked = false;
 
@@ -93,8 +117,34 @@ public sealed partial class Engine
             try { await action(); }
             catch (Exception e) when (e is StopException or PythonBusyException or RpcException && !Errors.NeedsLogin(e)) { Say($"Не получилось: {Errors.Text(e)}."); }
             finally { _heard = null; }
-            w = new Watched((await Scan(chat, false, ct)).Cache, Cfg);
+            // Пришедшее за это время действие только запомнило. Возвращаемся на прежнее место, и наблюдение разберёт эти сообщения само
+            var now = Store.Load(chat.Id);
+            (now.LastId, now.Messages) = (w.Cache.LastId, w.Cache.Messages);
+            w = new Watched(now, Cfg);
             return heard;
+        }
+
+        // «Избранное» не читается: наблюдение из-за этого не останавливаем и не задерживаем
+        async Task Notes(Func<Task> action)
+        {
+            if (!Cfg.RemoteCommands || Environment.TickCount64 < notesFrom) return;
+            try { await action(); }
+            catch (Exception e) when (e is not OperationCanceledException && !Errors.NeedsLogin(e) && (e is RpcException || !Errors.IsFatal(e)))
+            {
+                _log("Команды из «Избранного»: " + e);
+                notesFrom = Environment.TickCount64 + (long)(NotesRetry * 1000);
+                Say($"Команды из «Избранного» не читаются: {Errors.Text(e)}. Наблюдение идёт дальше, попробую снова через {Fmt.Duration(NotesRetry)}.");
+            }
+        }
+
+        // Свежие права в группе. Не null — группа стала супергруппой
+        async Task<Chat?> Reopen()
+        {
+            opened = Environment.TickCount64;
+            var now = await Refresh(chat, ct);
+            if (now.Id != chat.Id) return now;
+            chat = now;
+            return null;
         }
 
         try
@@ -104,11 +154,13 @@ public sealed partial class Engine
                 var wait = Cfg.WatchEvery;
                 try
                 {
+                    if (Environment.TickCount64 - opened >= Fresh.TotalMilliseconds && await Reopen() is { } moved) return moved;
                     var got = new List<MessageBase>();
                     await foreach (var page in History(chat.Peer, w.Cache.LastId, int.MaxValue - 1, ct)) got.AddRange(page);
                     var now = HoldBackAlbum(got, held);
                     if (now.Count > 0) await Step(chat, w, now, n, trash, ct);
                     n.Seen += now.Count;
+                    if (now.Any(m => m is MessageService { action: MessageActionChatMigrateTo }) && await Reopen() is { } super) return super;
                 }
                 catch (Exception e) when (e is not OperationCanceledException && !Errors.IsFatal(e))
                 {
@@ -116,20 +168,25 @@ public sealed partial class Engine
                     wait = Math.Max(wait, 300);
                     Say($"Ошибка наблюдения: {Errors.Text(e)}. Повторю через {Fmt.Duration(wait)}.");
                 }
-                if (Cfg.RemoteCommands)
+                var commands = new List<(string, string)>();
+                await Notes(async () =>
                 {
-                    var commands = new List<(string, string)>();
-                    await foreach (var page in History(InputPeer.Self, notes, int.MaxValue - 1, ct))
+                    notes ??= await TopId(InputPeer.Self, ct);
+                    await foreach (var page in History(InputPeer.Self, notes.Value, int.MaxValue - 1, ct))
                         foreach (var m in page)
                         {
                             notes = m.ID;
                             if (m is Message { fwd_from: null } msg && Remote.Parse(msg.message) is { } c) commands.Add(c);
                         }
-                    foreach (var (c, arg) in commands)
-                        if (await Command(c, arg)) return;
+                });
+                foreach (var (c, arg) in commands)
+                {
+                    if (c is "check" or "delete" && await Reopen() is { } moved) return moved;
+                    if (await Command(c, arg)) return null;
                 }
                 if (_autoAsked)
                 {
+                    if (await Reopen() is { } moved) return moved;
                     _autoAsked = false;
                     await Inside(() => Auto(chat, ct));
                 }
@@ -141,6 +198,11 @@ public sealed partial class Engine
                 try { await Delay(TimeSpan.FromSeconds(wait), ct); }
                 finally { Resting = false; }
             }
+        }
+        catch (Exception e) when (e is not OperationCanceledException && !Errors.NeedsLogin(e))
+        {
+            await Notify($"{Remote.Prefix}Наблюдение за «{chat.Title}» остановилось: {Errors.Text(e)}. Чтобы продолжить, включите его снова.", ct);
+            throw;
         }
         finally
         {
@@ -234,9 +296,10 @@ public sealed partial class Engine
         }
 
         var delete = decided.Where(d => d.Why == "").ToList();
-        if (n.Delete && Cfg.MaxDelete > 0 && n.Deleted + delete.Count > Cfg.MaxDelete)
+        var crane = n.Delete && Cfg.MaxDelete > 0 && n.LastDay(Clock()) + delete.Count > Cfg.MaxDelete;
+        if (crane)
         {
-            Say($"СТОП-КРАН: за это наблюдение удалилось бы больше {Cfg.MaxDelete} сообщений. Дальше только записываю найденное.");
+            Say($"СТОП-КРАН: за сутки удалилось бы больше {Cfg.MaxDelete} сообщений. Дальше только записываю найденное.");
             n.Delete = false;
         }
         foreach (var d in decided) d.Action = d.Why != "" ? "оставлено: " + d.Why : n.Delete ? "не удалено" : Cfg.Keep == Keep.Earliest ? "удалил бы" : "найден дубль";
@@ -255,6 +318,8 @@ public sealed partial class Engine
         // Только теперь: при сбое выше эти сообщения прочитаются ещё раз
         w.Cache.LastId = Math.Max(w.Cache.LastId, got.Max(m => m.ID));
         w.Cache.Messages += got.Count;
+        if (crane) await Notify($"{Remote.Prefix}СТОП-КРАН: наблюдение за «{chat.Title}» больше не удаляет дубли, только записывает. За сутки удалилось бы больше {Cfg.MaxDelete}. "
+            + "Проверьте в программе, что найденное правда дубли. Чтобы удаление продолжилось, остановите наблюдение и включите снова.", ct);
     }
 
     private async Task DeleteNew(Chat chat, Watched w, List<Decision> delete, WatchCount n, Chat? trash, CancellationToken ct)
@@ -275,9 +340,11 @@ public sealed partial class Engine
             var go = trash == null ? part : [.. part.Where(d => copies.ContainsKey(d.M.id))];
             foreach (var d in part.Except(go)) d.Action = "не удалено: не переслалось в корзину";
             if (go.Length == 0) continue;
-            await DeleteBatch(chat, [.. go.Select(d => d.M.id)], known, origOf, chat, copies, trash, "наблюдение", ct);
-            foreach (var d in go) { w.Remove(d.M.id); d.Action = "удалено"; }
-            n.Deleted += go.Length;
+            var gone = (await DeleteBatch(chat, [.. go.Select(d => d.M.id)], known, origOf, chat, copies, trash, "наблюдение", ct)).ToHashSet();
+            foreach (var d in go)
+                if (gone.Contains(d.M.id)) { w.Remove(d.M.id); d.Action = "удалено"; }
+                else d.Action = "не удалено: Telegram оставил сообщение";
+            n.Add(Clock(), gone.Count);
         }
     }
 

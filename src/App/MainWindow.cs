@@ -124,9 +124,9 @@ public sealed class MainWindow : Window
         _dedupDot.Visibility = If(_shell.Dedup.Running);
         _found.Badge.Visibility = If(_dedup.Found > 0);
         _found.Text.Text = _dedup.Found > 999 ? "999+" : $"{_dedup.Found}";
-        _update.Visibility = If(!_shell.UpdateWanted && !cfg.AutoUpdate);
+        _update.Visibility = If(!_shell.UpdateWanted && !_shell.AutoUpdateNow);
         _newsCard.Visibility = If(_shell.NewVersion != null);
-        _news.Text = $"Есть новая версия {_shell.NewVersion?.Version}." + (_shell.UpdateWanted || cfg.AutoUpdate ? " Поставлю её, как только программа освободится." : "");
+        _news.Text = $"Есть новая версия {_shell.NewVersion?.Version}." + (_shell.UpdateWanted || _shell.AutoUpdateNow ? " Поставлю её, как только программа освободится." : "");
     }
 
     private IEnumerable<Pane> Panes(Topic t) => t switch { Topic.Forward => [_forward], Topic.Dedup => [_dedup], Topic.Chats => [], _ => [_forward, _dedup] };

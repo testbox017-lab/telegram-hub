@@ -127,6 +127,14 @@ public sealed class ChatBook(string path)
         Save(list);
     }
 
+    /// <summary>Группа стала супергруппой: в списке и папках ставим новую на место прежней.</summary>
+    public void Moved(long oldId, SavedChat now)
+    {
+        if (List is not { } l || l.ById(oldId) == null && l.ById(now.Id) != null) return;
+        List<long> Swap(List<long> ids) => [.. ids.Select(i => i == oldId ? now.Id : i).Distinct()];
+        Save(new() { Saved = l.Saved, Chats = [.. l.Chats.Select(c => c.Id == oldId ? now : c).Append(now).DistinctBy(c => c.Id)], Folders = [.. l.Folders.Select(f => f with { Chats = Swap(f.Chats) })] });
+    }
+
     public void Save(ChatList list)
     {
         lock (this) list.Save(path);
