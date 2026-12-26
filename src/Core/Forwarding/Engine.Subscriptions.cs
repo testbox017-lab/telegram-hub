@@ -44,6 +44,17 @@ public sealed record SubscriptionList(List<Subscription> Items, List<FolderInfo>
 {
     public const int MaxDays = 30;
 
+    /// <summary>Поиск по названию среди всех, за любое время. Отмеченные остаются на виду, вверху, даже если под новый запрос не подходят.</summary>
+    /// <param name="max">сколько найденных показать: длинный список тормозит окно</param>
+    public (List<Subscription> Rows, int Found) Find(string text, IReadOnlySet<long> ticked, int max)
+    {
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var found = Items.Where(s => words.All(w => s.Chat.Name.Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
+        var top = Items.Where(s => ticked.Contains(s.Chat.Id)).ToList();
+        return ([.. top.OrderBy(s => s.Chat.Name, StringComparer.CurrentCultureIgnoreCase),
+            .. found.Where(s => !ticked.Contains(s.Chat.Id)).OrderBy(s => s.Chat.Name, StringComparer.CurrentCultureIgnoreCase).Take(max)], found.Count);
+    }
+
     /// <summary>Названия папок, где виден этот чат.</summary>
     public List<string> FoldersOf(long chat) => [.. Folders.Where(f => f.Has(chat)).Select(f => f.Title)];
 

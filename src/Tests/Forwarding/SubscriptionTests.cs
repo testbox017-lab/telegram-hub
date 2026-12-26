@@ -124,6 +124,19 @@ public sealed class SubscriptionTests : EngineTest
     }
 
     [Fact]
+    public void Search_looks_everywhere_and_keeps_ticked_in_sight()
+    {
+        Subscription Named(long id, string name, DateTime? since) => new(Channel(id) with { Name = name }, since, false);
+        var list = new SubscriptionList([Named(1, "Новости города", Now.AddYears(-3)), Named(2, "Городские НОВОСТИ", null), Named(3, "Книги", Now), Named(4, "Архив новостей", Now)], [], 0);
+        long[] Ids(string text, HashSet<long> ticked, int max = 10) => [.. list.Find(text, ticked, max).Rows.Select(s => s.Chat.RawId)];
+        Assert.Equal([2L, 1], Ids(" новости  город ", []));             // все слова, в любом порядке, без учёта регистра
+        Assert.Equal([3L, 4, 2, 1], Ids("новост", [Channel(3).Id]));    // отмеченное раньше остаётся вверху
+        Assert.Equal([4L], Ids("новост", [], 1));
+        Assert.Equal(3, list.Find("новост", new HashSet<long>(), 1).Found);
+        Assert.Empty(Ids("нет такого", []));
+    }
+
+    [Fact]
     public async Task Every_folder_of_a_chat_is_named()
     {
         Tg.Subs = [new(Channel(1), Now, false, Now)];

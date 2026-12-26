@@ -119,11 +119,14 @@ internal static class Shots
         var many = SubscriptionsDialog.Build(main, shell, subs);
         many.Loaded += (_, _) =>
         {
-            var boxes = Combos(many).ToList();
+            var boxes = Inside<ComboBox>(many).ToList();
             boxes[0].SelectedIndex = 3;
             boxes[1].SelectedIndex = boxes[1].Items.Count - 1;
         };
         await Take(many, dir, prefix + "5-subscriptions-new");
+        var find = SubscriptionsDialog.Build(main, shell, subs);
+        find.Loaded += (_, _) => Inside<TextBox>(find).First().Text = "ки";
+        await Take(find, dir, prefix + "5-subscriptions-search");
         await Take(FolderDialog.Build(main, shell, () => { }), dir, prefix + "5-folder");
         await Take(ResendDialog.Build(main, shell.ForwardEngine.State.Resendable("1->10"), _ => { }), dir, prefix + "5-resend");
         await Take(SettingsDialog.BuildRoute(main, cfg.Forward.Routes[0], () => { }), dir, prefix + "5-route");
@@ -170,12 +173,12 @@ internal static class Shots
         return Ui.Dialog(owner, "Значки", 800, double.NaN, rows);
     }
 
-    private static IEnumerable<ComboBox> Combos(DependencyObject o)
+    private static IEnumerable<T> Inside<T>(DependencyObject o) where T : DependencyObject
     {
         foreach (var c in LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>())
         {
-            if (c is ComboBox box) yield return box;
-            else foreach (var inner in Combos(c)) yield return inner;
+            if (c is T box) yield return box;
+            else foreach (var inner in Inside<T>(c)) yield return inner;
         }
     }
 
