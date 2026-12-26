@@ -140,7 +140,7 @@ public static class SettingsDialog
         authors.HorizontalAlignment = HorizontalAlignment.Stretch;
         var (max, share) = (Box($"{d.MaxDelete}"), Box(Num(d.MaxDupShare)));
         var protect = Ui.Column(Ui.Head("Никогда не удалять").With(bottom: 4), caption, pinned, replied, reactions, Ui.Field("Сообщения этих авторов", authors, 220), Ui.Small("@имена или номера через запятую."),
-            Ui.Head("Стоп-кран"), Ui.Small("Если дублей подозрительно много, программа спросит второй раз, а без вас удалять не станет. 0 выключает.").With(bottom: 6),
+            Ui.Head("Стоп-кран"), Ui.Small("Если дублей подозрительно много, программа спросит второй раз, а без вас удалять не станет. Наблюдение считает удалённое за сутки. 0 выключает.").With(bottom: 6),
             Ui.Field("Больше стольких за раз", max), Ui.Field("Больше такой доли группы, %", share));
 
         // Корзина

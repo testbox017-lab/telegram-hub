@@ -17,6 +17,10 @@ public sealed class FakeTelegram : ITelegram
     /// <summary>Вызываются перед ответом; могут бросить ошибку или изменить группу.</summary>
     public Action<int>? OnHistory;
     public Action<int[]>? OnDelete, AfterDelete, OnForward;
+    /// <summary>Чтение «Избранного».</summary>
+    public Action? OnSelf;
+    /// <summary>Сколько удалено, по словам Telegram; null — сколько на самом деле.</summary>
+    public int? DeleteAnswer;
     private readonly HashSet<long> _randomIds = [];
     private int _next = 100_000;
 
@@ -33,6 +37,7 @@ public sealed class FakeTelegram : ITelegram
     public Task<MessageBase[]> History(InputPeer peer, int offsetId, int addOffset, int limit)
     {
         OnHistory?.Invoke(++HistoryCalls);
+        if (peer is InputPeerSelf) OnSelf?.Invoke();
         // Как в Telegram: список от новых к старым, место — первый с id меньше offsetId, затем сдвиг
         var desc = Of(peer).OrderByDescending(m => m.ID).ToList();
         var at = offsetId > 0 ? desc.FindIndex(m => m.ID < offsetId) : 0;
@@ -54,7 +59,7 @@ public sealed class FakeTelegram : ITelegram
         Deleted.Add(ids);
         var n = Of(peer).RemoveAll(m => ids.Contains(m.ID));
         AfterDelete?.Invoke(ids);
-        return Task.FromResult(n);
+        return Task.FromResult(DeleteAnswer ?? n);
     }
 
     public Task<Dictionary<long, int>> Forward(InputPeer from, int[] ids, long[] randomIds, InputPeer to, bool dropAuthor)
@@ -77,7 +82,7 @@ public sealed class FakeTelegram : ITelegram
     public int Resolves;
     public Task<long?> ResolveId(string username) { Resolves++; return Task.FromResult<long?>(username == "author" ? 42 : null); }
     public Task<Chat?> CreateChannel(string title, string about) { var c = new Chat(900, ChatKind.Channel, title, 1); Known[900] = c; return Task.FromResult<Chat?>(c); }
-    public Task<ChatList> LoadChats() => Task.FromResult(new ChatList { Chats = [.. Known.Values.Select(c => new SavedChat(c.Id, c.Title, c.KindName, c.RawId, c.AccessHash))] });
+    public Task<ChatList> LoadChats(IRequests via) => Task.FromResult(new ChatList { Chats = [.. Known.Values.Select(c => new SavedChat(c.Id, c.Title, c.KindName, c.RawId, c.AccessHash))] });
     public Func<int, byte[]?>? OnThumb;
     public int Thumbs;
     public Task<byte[]?> Thumb(Message message) { Thumbs++; return Task.FromResult(OnThumb?.Invoke(message.id)); }

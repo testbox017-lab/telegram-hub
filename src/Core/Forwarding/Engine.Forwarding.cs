@@ -216,6 +216,8 @@ public sealed partial class Engine
         var batchLen = 0;
         var early = false;          // остановились раньше конца истории
         var lastDone = lastId;      // последний пост, по которому всё решено (отправлен или пропущен)
+        var clear = lastId;         // то же, но до него точно ничего не ждёт отправки
+        void SaveSkipped() { if (!dryRun && clear > State.LastId(key)) Commit(clear); }
         Show();
         try
         {
@@ -223,8 +225,10 @@ public sealed partial class Engine
             await foreach (var all in PostsOf(History(src.Peer, lastId, endId, flt.FromUtc(), ct)))
             {
                 if (limit is { } max && sent + batchLen >= max) { early = true; break; }
+                if (batch.Count == 0) clear = lastDone;
                 readPos = all[^1].ID;
                 if (++shown % 50 == 0) Show();
+                if (shown % 1000 == 0) SaveSkipped();   // фильтр может пропускать тысячи сообщений подряд
                 var msgs = new List<Message>();
                 foreach (var m in all)
                     if (m is not Message x) service++;     // «вступил в группу», «закреплено»
@@ -281,6 +285,12 @@ public sealed partial class Engine
                 + "Проверьте получателя и запустите пересылку снова: она продолжится с этого места.");
             if (failed.Count > 0) Say($"Не удалось отправить: {failed.Count}, их можно дослать.");
             return new(sent, failed.Count, e.Message, e.Account);
+        }
+        catch (Exception e) when (e is not SaveException)
+        {
+            if (batch.Count == 0) clear = lastDone;
+            SaveSkipped();   // и при «Стоп», и при сбое: пропущенное не читаем заново
+            throw;
         }
         Show();
         _out.EndProgress();
@@ -444,13 +454,20 @@ public sealed partial class Engine
         using var _ = Awake();
         Say($"Просматриваю историю «{dst.Title}» и запоминаю фото, видео и файлы…");
         var seen = Seen.For(dst.RawId);
-        var (before, n) = (seen.Count, 0);
-        await foreach (var m in History(dst.Peer, 0, int.MaxValue - 1, null, ct))
+        var (before, n, at) = (seen.Count, 0, Seen.LearnedTo(dst.RawId));
+        if (at > 0) Say($"Прошлый просмотр прервался, продолжаю после сообщения #{at}.");
+        try
         {
-            if (m is Message x) seen.UnionWith(SeenMedia.Keys(x));
-            if (++n % 500 == 0) _out.Status($"Просмотрено сообщений: {n}");
+            await foreach (var m in History(dst.Peer, at, int.MaxValue - 1, null, ct))
+            {
+                if (m is Message x) seen.UnionWith(SeenMedia.Keys(x));
+                at = m.ID;
+                if (++n % 500 == 0) _out.Status($"Просмотрено сообщений: {n}");
+                if (n % 5000 == 0) Seen.SaveLearned(dst.RawId, at);
+            }
+            at = 0;   // досмотрели: следующий просмотр начнётся с начала
         }
-        Seen.Save();
+        finally { Seen.SaveLearned(dst.RawId, at); }   // и при «Стоп»
         Say($"Готово: просмотрено {n}, запомнено новых медиа: {seen.Count - before}.");
     }
 }

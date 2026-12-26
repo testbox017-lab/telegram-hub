@@ -77,6 +77,40 @@ public sealed partial class Engine
         return res;
     }
 
+    /// <summary>Источник, даже если обычная группа стала супергруппой: у неё новый id и история с начала. Сначала досылает
+    /// остаток из прежней группы, потом новую. Когда в прежней ничего не осталось, она заменяется новой в настройках.</summary>
+    private async Task<MultiResult> ForwardMoved(Chat src, List<Target> targets, CancellationToken ct, int? limit = null,
+        bool dryRun = false, bool quiet = false, bool live = false, HashSet<long>? dead = null)
+    {
+        if (src.MovedTo == null || await Open(src.MovedTo, src.Title, ct) is not { } moved) return await ForwardAll(src, targets, ct, limit, dryRun, quiet, live, dead);
+        int? top = null;
+        try { top = (await Call(() => _tg.History(src.Peer, 0, default, 0, 1), ct)).FirstOrDefault()?.ID ?? 0; }
+        catch (RpcException e) when (!Errors.NeedsLogin(e)) { Say($"Прежняя группа «{src.Title}» больше не читается: {Errors.Text(e)}."); }
+        var res = top == null ? new() : await ForwardAll(src, targets, ct, limit, dryRun, quiet, live, dead);
+        if (res.Stopped != null || limit != null && res.Sent > 0) return res;
+        if (moved.Protected) throw new ProtectedSourceException();
+        if (!dryRun && (top == null || targets.All(t => t.Chat.Id == src.Id || State.LastId(State.Key(src, t.Chat)) >= top))) MoveSource(src, moved);
+        var next = await ForwardAll(moved, targets, ct, limit, dryRun, quiet, live, dead);
+        next.Sent += res.Sent;
+        next.Failed += res.Failed;
+        for (var i = 0; i < next.PerTarget.Count; i++)
+            if (res.PerTarget.FirstOrDefault(p => p.Title == next.PerTarget[i].Title).Result is { } was)
+                next.PerTarget[i] = (next.PerTarget[i].Title, next.PerTarget[i].Result with { Sent = next.PerTarget[i].Result.Sent + was.Sent, Failed = next.PerTarget[i].Result.Failed + was.Failed });
+        return next;
+    }
+
+    private readonly Dictionary<long, SavedChat> _moved = [];   // прежний id источника → супергруппа: очередь живого режима собрана раньше
+
+    private void MoveSource(Chat old, Chat now)
+    {
+        var chat = _moved[old.Id] = new(now.Id, now.Title, now.KindName, now.RawId, now.AccessHash);
+        if (Cfg.Source == old.Id) Cfg.Source = now.Id;
+        Cfg.FolderChats = [.. Cfg.FolderChats.Select(i => i == old.Id ? now.Id : i).Distinct()];
+        Book.Moved(old.Id, chat);
+        _saveSettings();
+        Say($"Группа «{old.Title}» стала супергруппой. Из прежней всё переслано, дальше пересылаю из новой.");
+    }
+
     /// <summary>Источник → все получатели, с уведомлением в конце.</summary>
     public async Task<bool> ForwardSource(Chat src, Chat dst, CancellationToken ct, int? limit = null, bool dryRun = false)
     {
@@ -84,7 +118,7 @@ public sealed partial class Engine
         src = await Open(src.Peer, src.Title, ct) ?? src;
         var targets = await Targets(dst, ct);
         if (!dryRun && !Ready(src, targets[0].Chat)) return false;
-        var res = await ForwardAll(src, targets, ct, limit, dryRun);
+        var res = await ForwardMoved(src, targets, ct, limit, dryRun);
         if (dryRun) return true;
         var lines = string.Join("\n", res.PerTarget.Select(p => $"• {p.Title}: переслано {p.Result.Sent}"
             + (p.Result.Failed > 0 ? $", не удалось {p.Result.Failed}" : "") + (p.Result.Stopped != null ? $" — ОСТАНОВЛЕНО: {p.Result.Stopped}" : "")));
@@ -130,7 +164,7 @@ public sealed partial class Engine
             res.Stopped = dst.NoPost;
             return res;
         }
-        queue = [.. queue.Where(c => c.Id != dst.Id)];
+        queue = [.. queue.Select(c => _moved.GetValueOrDefault(c.Id) ?? c).DistinctBy(c => c.Id).Where(c => c.Id != dst.Id)];
         var top = quiet ? await TopIds(queue, ct) : [];
         var dead = new HashSet<long>();
         for (var n = 0; n < queue.Count; n++)
@@ -140,7 +174,7 @@ public sealed partial class Engine
             if (top.TryGetValue(c.Id, out var newest) && targets.All(t => State.LastId($"{c.RawId}->{t.Chat.RawId}") >= newest)) continue;
             if (!quiet) Say($"── Чат {n + 1} из {queue.Count}: {c.Name} ({c.Kind})");
             Chat? src = opened?.GetValueOrDefault(c.Id);
-            if (src == null)
+            if (src is null or { Kind: ChatKind.Group })   // обычная группа за это время могла стать супергруппой
             {
                 src = await Open(c.Peer, c.Name, ct);
                 if (src == null) { res.Lines.Add((c.Name, "пропущен: не открылся")); continue; }
@@ -153,7 +187,7 @@ public sealed partial class Engine
                 continue;
             }
             MultiResult r;
-            try { r = await ForwardAll(src, targets, ct, quiet: quiet, live: live, dead: dead); }
+            try { r = await ForwardMoved(src, targets, ct, quiet: quiet, live: live, dead: dead); }
             catch (ProtectedSourceException e)
             {
                 Say($"«{c.Name}»: {e.Message}, пропускаю.");
@@ -261,7 +295,9 @@ public sealed partial class Engine
                 {
                     if (src != null)
                     {
-                        var r = await ForwardAll(src, await Targets(dst, ct, quiet), ct, quiet: quiet, live: true);
+                        if (_moved.TryGetValue(src.Id, out var to)) src = await Open(to.Peer, to.Name, ct) ?? src;
+                        else if (quiet && src.Kind == ChatKind.Group) src = await Open(src.Peer, src.Title, ct) ?? src;
+                        var r = await ForwardMoved(src, await Targets(dst, ct, quiet), ct, quiet: quiet, live: true);
                         (total, stopped) = (total + r.Sent, r.Stopped);
                     }
                     else
@@ -272,7 +308,7 @@ public sealed partial class Engine
                     }
                 }
                 catch (ProtectedSourceException e) { stopped = e.Message; }
-                catch (RpcException e) when (Errors.AsStop(e) is { } s) { stopped = "источник: " + s.Message; }
+                catch (RpcException e) when (!Errors.NeedsLogin(e) && Errors.AsStop(e) is { } s) { stopped = "источник: " + s.Message; }
                 catch (Exception e) when (!(e is OperationCanceledException && ct.IsCancellationRequested) && !Errors.NeedsLogin(e) && e is not BrokenFileException)
                 {
                     _log("Живой режим: " + e);

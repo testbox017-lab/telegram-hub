@@ -161,7 +161,7 @@ public sealed partial class Engine
                 }
             }
         }
-        catch (RpcException e) { res.Stop = Errors.IsProtected(e) ? new ProtectedSourceException() : Errors.AsStop(e)!; }
+        catch (RpcException e) { res.Stop = Errors.IsProtected(e) ? new ProtectedSourceException() : Errors.NeedsLogin(e) ? e : Errors.AsStop(e)!; }
         // «Стоп» посреди порции или сбой: запоминаем, что успело уйти, а потом отдаём исключение дальше
         catch (Exception e) { res.Stop = e; }
         return res;

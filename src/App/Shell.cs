@@ -257,7 +257,8 @@ public sealed class Shell
     private readonly Updater _updater = new(Program.UpdateSource, new(Program.Version));
     private bool _downloaded, _checking;
     private DateTime _autoUpdateFrom;   // прошлая установка не удалась: сразу пробовать снова нельзя, иначе программа перезапускалась бы без конца
-    private bool AutoUpdateNow => Cfg.AutoUpdate && DateTime.Now >= _autoUpdateFrom;
+    /// <summary>Новую версию поставим сами. false и после неудачной установки: тогда сутки нужна кнопка «Обновить».</summary>
+    public bool AutoUpdateNow => Cfg.AutoUpdate && DateTime.Now >= _autoUpdateFrom;
     /// <summary>Найдена новая версия. Задают снаружи только для снимков.</summary>
     public UpdateInfo? NewVersion { get; set; }
     /// <summary>Человек согласился обновить (или включено автоматическое обновление).</summary>
@@ -358,6 +359,7 @@ public sealed class Shell
         using (hold) await job(ct);
         // Группа-получатель во время пересылки могла стать супергруппой с новым id
         if (Dst != null && Dst.Id != Cfg.Forward.Target) Dst = await ForwardEngine.OpenId(Cfg.Forward.Target, ct) ?? Dst;
+        if (Src != null && Src.Id != Cfg.Forward.Source) Src = await ForwardEngine.OpenId(Cfg.Forward.Source, ct) ?? Src;
     }, done);
 
     /// <param name="queue">чаты папки; null — выбранный источник</param>
@@ -384,7 +386,12 @@ public sealed class Shell
 
     /// <summary>Действие с группой, где ищем дубли.</summary>
     public bool WithGroup(string name, Func<D.Chat, CancellationToken, Task> job, Action<bool>? done = null) =>
-        Group is { } g && Dedup.Work(name, ct => job(g, ct), done);
+        Group is { } g && Dedup.Work(name, async ct =>
+        {
+            // Права могли дать или забрать после запуска программы
+            var chat = Group = await DedupEngine.Refresh(g, ct);
+            await job(chat, ct);
+        }, done);
 
     /// <summary>Вопрос из фоновой работы задаётся в потоке окна.</summary>
     public Task<bool> Ask(D.Question q) => Window.Dispatcher.InvokeAsync(() =>
@@ -562,9 +569,9 @@ public sealed class NoTelegram : F.ITelegram, D.ITelegram
     public Task<long?> ResolveId(string username) => throw No;
     public Task<D.Chat?> CreateChannel(string title, string about) => throw No;
     public Task<Dictionary<long, int>> TopMessages(InputPeer[] peers) => throw No;
-    public Task<ChatList> LoadChats() => throw No;
+    public Task<ChatList> LoadChats(IRequests via) => throw No;
     public Task<long> SelfId() => throw No;
-    public Task<F.LoadedSubscriptions> LoadSubscriptions() => throw No;
+    public Task<F.LoadedSubscriptions> LoadSubscriptions(IRequests via) => throw No;
     public Task<DateTime?> JoinedGroup(long chatId) => throw No;
     public Task<DialogFilterBase?[]> Filters() => throw No;
     public Task SaveFilter(DialogFilterBase filter) => throw No;

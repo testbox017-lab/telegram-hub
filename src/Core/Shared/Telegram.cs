@@ -166,12 +166,12 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
         return r.dialogs.OfType<Dialog>().DistinctBy(d => F.FullId(d.peer)).ToDictionary(d => F.FullId(d.peer), d => d.top_message);
     }
 
-    public async Task<ChatList> LoadChats() => (await LoadSubscriptions()).List;
+    public async Task<ChatList> LoadChats(IRequests via) => (await LoadSubscriptions(via)).List;
 
-    public async Task<Forwarding.LoadedSubscriptions> LoadSubscriptions()
+    public async Task<Forwarding.LoadedSubscriptions> LoadSubscriptions(IRequests via)
     {
-        var all = await AllDialogs((date, id, peer) => Client.Messages_GetDialogs(date, id, peer, int.MaxValue));
-        var filters = await Client.Messages_GetDialogFilters();
+        var all = await AllDialogs((date, id, peer) => via.Call(() => Client.Messages_GetDialogs(date, id, peer, int.MaxValue)));
+        var filters = await via.Call(() => Client.Messages_GetDialogFilters());
         var rows = all.dialogs.OfType<Dialog>().Select(d => (Dialog: d, Info: (IPeerInfo?)all.UserOrChat(d))).ToList();
         var last = all.messages.Where(m => m?.Peer != null).DistinctBy(m => (F.FullId(m.Peer), m.ID)).ToDictionary(m => (F.FullId(m.Peer), m.ID), m => m.Date);
         return new(ChatList.Build(rows, filters.filters),
@@ -196,26 +196,36 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
         var all = new Messages_Dialogs { chats = [], users = [], messages = [] };
         var dialogs = new Dictionary<long, DialogBase>();
         var messages = new List<MessageBase>();
-        for (var (date, id, peer) = (default(DateTime), 0, (InputPeer?)null); ;)
+        var pages = 0;
+        for (var (date, id, peer) = (default(DateTime), 0, (InputPeer?)null); ; pages++)
         {
             var p = await page(date, id, peer);
-            var (chats, users) = p switch { Messages_DialogsSlice s => (s.chats, s.users), Messages_Dialogs d => (d.chats, d.users), _ => ([], []) };
-            if (p is not Messages_DialogsNotModified) messages.AddRange(p.Messages);
-            foreach (var (k, v) in chats) all.chats[k] = v;
-            foreach (var (k, v) in users) all.users[k] = v;
-            var before = dialogs.Count;
-            foreach (var d in p.Dialogs ?? []) dialogs.TryAdd(F.FullId(d.Peer), d);
+            var fresh = Take(p);
             // Следующая страница — от последнего чата, у которого известны дата сообщения и адрес
-            var next = p is not Messages_DialogsSlice || dialogs.Count == before ? null : p.Dialogs!.Reverse()
+            var next = p is not Messages_DialogsSlice || !fresh ? null : p.Dialogs!.Reverse()
                 .Select(d => (Dialog: d, Info: all.UserOrChat(d), At: p.Messages.FirstOrDefault(m => m?.Peer != null && m.ID == d.TopMessage && F.FullId(m.Peer) == F.FullId(d.Peer))?.Date))
                 .FirstOrDefault(x => x.Info != null && x.At is { } at && at != default).Dialog;
             if (next == null) break;
             date = p.Messages.First(m => m?.Peer != null && m.ID == next.TopMessage && F.FullId(m.Peer) == F.FullId(next.Peer)).Date;
             (id, peer) = (next.TopMessage, all.UserOrChat(next).ToInputPeer());
         }
+        // Пока список грузился, в чат с дальней страницы могло прийти сообщение: он переехал наверх, и мы его не увидели
+        if (pages > 0) Take(await page(default, 0, null));
         all.dialogs = [.. dialogs.Values];
         all.messages = [.. messages];
         return all;
+
+        // true — на странице были новые чаты
+        bool Take(Messages_DialogsBase p)
+        {
+            var (chats, users) = p switch { Messages_DialogsSlice s => (s.chats, s.users), Messages_Dialogs d => (d.chats, d.users), _ => ([], []) };
+            if (p is not Messages_DialogsNotModified) messages.AddRange(p.Messages);
+            foreach (var (k, v) in chats) all.chats[k] = v;
+            foreach (var (k, v) in users) all.users[k] = v;
+            var before = dialogs.Count;
+            foreach (var d in p.Dialogs ?? []) dialogs.TryAdd(F.FullId(d.Peer), d);
+            return dialogs.Count > before;
+        }
     }
 
     public Task<long> SelfId() => Task.FromResult(Client.UserId);

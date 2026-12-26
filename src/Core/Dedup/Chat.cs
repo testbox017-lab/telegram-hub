@@ -13,6 +13,9 @@ public sealed record Chat(long RawId, ChatKind Kind, string Title, long AccessHa
     /// <summary>Можно удалять чужие сообщения. Свои — можно всегда.</summary>
     public bool CanDelete { get; init; } = true;
 
+    /// <summary>Обычная группа стала супергруппой: новый чат.</summary>
+    public InputPeerChannel? MovedTo { get; init; }
+
     public long Id => FullId(Kind, RawId);
     public string KindName => Kind == ChatKind.Channel ? "канал" : "группа";
 
@@ -43,6 +46,7 @@ public sealed record Chat(long RawId, ChatKind Kind, string Title, long AccessHa
         TL.Chat c => new(c.id, ChatKind.Group, c.title)
         {
             Protected = c.flags.HasFlag(TL.Chat.Flags.noforwards),
+            MovedTo = c.migrated_to is InputChannel m ? new InputPeerChannel(m.channel_id, m.access_hash) : null,
             CanDelete = c.flags.HasFlag(TL.Chat.Flags.creator) || c.admin_rights?.flags.HasFlag(ChatAdminRights.Flags.delete_messages) == true,
         },
         _ => null,

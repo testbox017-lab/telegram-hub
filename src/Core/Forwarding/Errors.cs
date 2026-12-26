@@ -35,6 +35,7 @@ public static class Errors
     {
         ["PEER_FLOOD"] = "Telegram временно ограничил ваш аккаунт за слишком частые отправки (подождите несколько часов)",
         ["AUTH_KEY_UNREGISTERED"] = "вход в аккаунт сброшен, войдите заново",
+        ["AUTH_KEY_DUPLICATED"] = "вход в аккаунт сброшен, войдите заново",
         ["SESSION_REVOKED"] = "вход в аккаунт сброшен, войдите заново",
         ["SESSION_EXPIRED"] = "вход в аккаунт устарел, войдите заново",
         ["USER_DEACTIVATED"] = "аккаунт удалён или заблокирован",
@@ -54,7 +55,7 @@ public static class Errors
         Fatal.TryGetValue(e.Message, out var t) ? new(t, false) : Account.TryGetValue(e.Message, out t) ? new(t, true) : null;
 
     public static bool NeedsLogin(Exception e) => e is LoginRequiredException
-        || e is RpcException { Message: "AUTH_KEY_UNREGISTERED" or "SESSION_REVOKED" or "SESSION_EXPIRED" };
+        || e is RpcException { Message: "AUTH_KEY_UNREGISTERED" or "AUTH_KEY_DUPLICATED" or "SESSION_REVOKED" or "SESSION_EXPIRED" };
 
     public static bool IsProtected(Exception e) => e is RpcException { Message: "CHAT_FORWARDS_RESTRICTED" };
     public static bool IsDuplicate(Exception e) => e is RpcException { Message: "RANDOM_ID_DUPLICATE" };

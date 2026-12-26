@@ -21,9 +21,9 @@ public interface ITelegram
     Task<Chat?> Resolve(string username);
     /// <summary>Последнее сообщение в каждом чате: полный id → id сообщения. Не больше 100 чатов.</summary>
     Task<Dictionary<long, int>> TopMessages(InputPeer[] peers);
-    Task<ChatList> LoadChats();
+    Task<ChatList> LoadChats(IRequests via);
     Task<long> SelfId();
-    Task<LoadedSubscriptions> LoadSubscriptions();
+    Task<LoadedSubscriptions> LoadSubscriptions(IRequests via);
     /// <summary>Когда пользователь вступил в обычную группу; null — неизвестно.</summary>
     Task<DateTime?> JoinedGroup(long chatId);
     Task<DialogFilterBase?[]> Filters();

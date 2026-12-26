@@ -63,7 +63,16 @@ public sealed class ParityTests
         bool Differs(Entry e) => loose && Match.OnlyById(e.Kind) && !e.Kind.IsText();
         var theirs = c.GetProperty("groups").EnumerateArray().Select(Ints).ToList();
         var groups = Match.Groups(files, kinds, loose, Cfg);
-        Assert.Equal(Show(theirs.Where(g => !Differs(files[g.First()]))), Show(groups.Where(g => !Differs(files[g[0]]))));
+        // Ещё два намеренных отличия: у ссылок сравниваем и текст, а дубль должен совпасть с самим оригиналом, не только с другим дублем.
+        // Группы той версии, где так и есть, должны совпасть полностью, остальные только делиться на части
+        var mine = groups.Where(g => !Differs(files[g[0]])).ToList();
+        bool Together(List<int> g) => g.All(i => files[i].Kind == Kind.Link ? files[i].Caption == files[g[0]].Caption : !loose || Match.Same(files[g[0]], files[i], Cfg));
+        var (whole, split) = (theirs.Where(g => !Differs(files[g[0]]) && Together(g)).ToList(), theirs.Where(g => !Differs(files[g[0]]) && !Together(g)).ToList());
+        var parts = split.SelectMany(g => g).ToHashSet();
+        Assert.Contains(whole, g => g.Count > 1);
+        Assert.Equal(Show(whole), Show(mine.Where(g => !parts.Contains(g[0]))));
+        Assert.All(mine.Where(g => parts.Contains(g[0])), g => { Assert.True(Together(g)); Assert.Contains(split, s => g.All(s.Contains)); });
+        Assert.Equal(parts.Order(), mine.Where(g => parts.Contains(g[0])).SelectMany(g => g).Order());
         Assert.All(groups.Where(g => Differs(files[g[0]])), g => Assert.Single(g.Select(i => files[i].Fid).Distinct()));
         var plan = Match.Plan(theirs.Select(g => g.ToList()), files, keep, caps);
         Assert.Equal(Rows(c.GetProperty("plan")), Rows(plan));
@@ -71,12 +80,14 @@ public sealed class ParityTests
         Assert.Equal(Ints(c.GetProperty("albums")), Match.AlbumsToFill(plan.Select(p => p.Dup), files));
         var cross = Match.Cross(source, files, kinds, loose, Cfg);
         var theirCross = c.GetProperty("cross").EnumerateObject().ToDictionary(p => int.Parse(p.Name), p => Ints(p.Value).ToList());
-        Assert.Equal(Show(theirCross.Where(p => !Differs(source[p.Key])).Select(p => p.Value.Prepend(p.Key))), Show(cross.Where(p => !Differs(source[p.Key])).Select(p => p.Value.Prepend(p.Key))));
+        bool Media(int id) => !Differs(source[id]) && source[id].Kind != Kind.Link;
+        Assert.Equal(Show(theirCross.Where(p => Media(p.Key)).Select(p => p.Value.Prepend(p.Key))), Show(cross.Where(p => Media(p.Key)).Select(p => p.Value.Prepend(p.Key))));
+        Assert.All(cross.Where(p => source[p.Key].Kind == Kind.Link), p => Assert.All(p.Value, i => Assert.Equal((source[p.Key].Fid, source[p.Key].Caption), (files[i].Fid, files[i].Caption))));
         Assert.Equal(Rows(c.GetProperty("planCross")), Rows(Match.PlanCross(theirCross.ToDictionary(p => p.Key, p => p.Value[0]), source, files, caps)));
         Assert.All(c.GetProperty("pairs").EnumerateArray(), p =>
         {
             var (a, b) = (files[p[0].GetInt32()], files[p[1].GetInt32()]);
-            Assert.Equal(p[2].GetBoolean() && (a.Fid == b.Fid || !Match.OnlyById(a.Kind)), Match.Same(a, b, Cfg));
+            Assert.Equal(p[2].GetBoolean() && (a.Fid == b.Fid && (a.Kind != Kind.Link || a.Caption == b.Caption) || !Match.OnlyById(a.Kind)), Match.Same(a, b, Cfg));
         });
     }
 
