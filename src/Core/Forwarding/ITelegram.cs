@@ -23,4 +23,11 @@ public interface ITelegram
     Task<Dictionary<long, int>> TopMessages(InputPeer[] peers);
     Task<ChatList> LoadChats();
     Task<long> SelfId();
+    Task<LoadedSubscriptions> LoadSubscriptions();
+    /// <summary>Когда пользователь вступил в обычную группу; null — неизвестно.</summary>
+    Task<DateTime?> JoinedGroup(long chatId);
+    Task<DialogFilterBase?[]> Filters();
+    /// <summary>Записывает папку целиком, новую или прежнюю.</summary>
+    Task SaveFilter(DialogFilterBase filter);
+    Task<bool> Premium();
 }

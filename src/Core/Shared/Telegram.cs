@@ -166,12 +166,28 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
         return r.dialogs.OfType<Dialog>().DistinctBy(d => F.FullId(d.peer)).ToDictionary(d => F.FullId(d.peer), d => d.top_message);
     }
 
-    public async Task<ChatList> LoadChats()
+    public async Task<ChatList> LoadChats() => (await LoadSubscriptions()).List;
+
+    public async Task<Forwarding.LoadedSubscriptions> LoadSubscriptions()
     {
         var all = await AllDialogs((date, id, peer) => Client.Messages_GetDialogs(date, id, peer, int.MaxValue));
         var filters = await Client.Messages_GetDialogFilters();
-        return ChatList.Build(all.dialogs.OfType<Dialog>().Select(d => (d, (IPeerInfo?)all.UserOrChat(d))), filters.filters);
+        var rows = all.dialogs.OfType<Dialog>().Select(d => (Dialog: d, Info: (IPeerInfo?)all.UserOrChat(d))).ToList();
+        var last = all.messages.Where(m => m?.Peer != null).DistinctBy(m => (F.FullId(m.Peer), m.ID)).ToDictionary(m => (F.FullId(m.Peer), m.ID), m => m.Date);
+        return new(ChatList.Build(rows, filters.filters),
+            [.. rows.Select(r => Forwarding.Subscription.From(ChatList.Row(r.Info), r.Info, last.GetValueOrDefault((F.FullId(r.Dialog.peer), r.Dialog.top_message)))).OfType<Forwarding.Subscription>()], filters.filters);
     }
+
+    public async Task<DateTime?> JoinedGroup(long chatId) =>
+        (await Client.Messages_GetFullChat(chatId)).full_chat is ChatFull { participants: ChatParticipants all }
+            ? all.participants.FirstOrDefault(p => p.UserId == Client.UserId) is ChatParticipant me ? me.date : null : null;
+
+    public async Task<DialogFilterBase?[]> Filters() => (await Client.Messages_GetDialogFilters()).filters;
+    public async Task SaveFilter(DialogFilterBase filter)
+    {
+        if (!await Client.Messages_UpdateDialogFilter(filter.ID, filter)) throw new Forwarding.FolderException("Telegram не сохранил папку. Попробуйте ещё раз.");
+    }
+    public Task<bool> Premium() => Task.FromResult(Me?.flags.HasFlag(User.Flags.premium) == true);
 
     /// <summary>Все диалоги по страницам. Готовый Messages_GetAllDialogs падает, если последнее сообщение чата удалено
     /// (у MessageEmpty нет чата) или о чате в странице нет сведений.</summary>
@@ -179,10 +195,12 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
     {
         var all = new Messages_Dialogs { chats = [], users = [], messages = [] };
         var dialogs = new Dictionary<long, DialogBase>();
+        var messages = new List<MessageBase>();
         for (var (date, id, peer) = (default(DateTime), 0, (InputPeer?)null); ;)
         {
             var p = await page(date, id, peer);
             var (chats, users) = p switch { Messages_DialogsSlice s => (s.chats, s.users), Messages_Dialogs d => (d.chats, d.users), _ => ([], []) };
+            if (p is not Messages_DialogsNotModified) messages.AddRange(p.Messages);
             foreach (var (k, v) in chats) all.chats[k] = v;
             foreach (var (k, v) in users) all.users[k] = v;
             var before = dialogs.Count;
@@ -196,6 +214,7 @@ public sealed class TelegramConnection(int apiId, string apiHash, string session
             (id, peer) = (next.TopMessage, all.UserOrChat(next).ToInputPeer());
         }
         all.dialogs = [.. dialogs.Values];
+        all.messages = [.. messages];
         return all;
     }
 

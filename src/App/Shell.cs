@@ -20,9 +20,12 @@ public sealed class Shell
     public ChatBook Book { get; private set; }
     public F.Engine ForwardEngine { get; private set; }
     public D.Engine DedupEngine { get; private set; }
+    /// <summary>«Мои подписки»: только список чатов и папки, поэтому может работать вместе с пересылкой.</summary>
+    public F.Engine ChatsEngine { get; private set; }
     public Lane Common { get; }
     public Lane Forward { get; }
     public Lane Dedup { get; }
+    public Lane Chats { get; }
     public MainWindow Window { get; }
     public F.Chat? Src { get; set; }
     public F.Chat? Dst { get; set; }
@@ -53,12 +56,12 @@ public sealed class Shell
     {
         (_dir, _log, _store) = (dir, log, store);
         Cfg = cfg ?? store.Load();
-        (Common, Forward, Dedup) = (new(this, Topic.Common), new(this, Topic.Forward), new(this, Topic.Dedup));
+        (Common, Forward, Dedup, Chats) = (new(this, Topic.Common), new(this, Topic.Forward), new(this, Topic.Dedup), new(this, Topic.Chats));
         NewEngines(null);
         Window = new(this);
     }
 
-    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(ForwardEngine), nameof(DedupEngine), nameof(Book))]
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(ForwardEngine), nameof(DedupEngine), nameof(ChatsEngine), nameof(Book))]
     private void NewEngines(TelegramConnection? telegram)
     {
         var gate = new Gate();   // одна очередь запросов на обе вкладки
@@ -68,6 +71,7 @@ public sealed class Shell
         };
         var none = new NoTelegram();
         ForwardEngine = new(telegram ?? (F.ITelegram)none, Cfg.Forward, _dir, Forward, t => Log(Topic.Forward, t), Save) { Gate = gate, Book = Book };
+        ChatsEngine = new(telegram ?? (F.ITelegram)none, new(), _dir, Chats, t => Log(Topic.Chats, t), () => { }) { Gate = gate, Book = Book };
         DedupEngine = new(telegram ?? (D.ITelegram)none, Cfg.Dedup, _dir, Dedup, t => Log(Topic.Dedup, t), Save)
             { Gate = gate, Book = Book, HoldOld = () => OldRunning.HoldDedup(Cfg.Dedup.OldFolder) };
     }
@@ -331,7 +335,7 @@ public sealed class Shell
     /// <summary>Работу не прерываем: ждём конца, а в живом режиме и при наблюдении — паузы сразу в обеих вкладках, и потом продолжаем то же самое.</summary>
     private void InstallWhenFree()
     {
-        if (!_downloaded || Quitting || _autoWaits.Count > 0 || Common.Running || Window.OwnedWindows.Count > 0) return;
+        if (!_downloaded || Quitting || _autoWaits.Count > 0 || Common.Running || Chats.Running || Window.OwnedWindows.Count > 0) return;
         if (Forward.Running && !(_live != null && ForwardEngine.BetweenChecks)) return;
         if (Dedup.Running && !(_watching && DedupEngine.Resting && !DedupEngine.AutoAsked)) return;
         Common.Say($"Ставлю версию {NewVersion!.Version}, программа откроется снова…");
@@ -482,7 +486,7 @@ public sealed class Shell
             case RpcException { Code: 420 } r: lane.Say($"Слишком много попыток. Telegram просит подождать {Fmt.Duration(r.X)}."); break;
             case RpcException r: lane.Say($"Ошибка Telegram: {(lane.Topic == Topic.Dedup ? D.Errors.Text(r) : F.Errors.Text(r))}."); break;
             case BrokenFileException when _dropSession: lane.Say(e.Message.TrimEnd('.') + ". Нажмите «Войти в Telegram», чтобы войти заново."); break;
-            case F.ProtectedSourceException or F.StopForwardingException or D.StopException or D.PythonBusyException or SaveException or BrokenFileException:
+            case F.FolderException or F.ProtectedSourceException or F.StopForwardingException or D.StopException or D.PythonBusyException or SaveException or BrokenFileException:
                 lane.Say(e.Message.TrimEnd('.') + ".");
                 break;
             default:
@@ -522,9 +526,9 @@ public sealed class Shell
         Quitting = true;
         foreach (Window w in Window.OwnedWindows) w.Close();
         Window.Hide();
-        foreach (var l in (Lane[])[Common, Forward, Dedup]) l.Stop();
+        foreach (var l in (Lane[])[Common, Forward, Dedup, Chats]) l.Stop();
         // Ждём, пока запишется итог уже ушедших запросов
-        await Task.WhenAny(Task.WhenAll(Common.Job, Forward.Job, Dedup.Job), Task.Delay(TimeSpan.FromSeconds(12)));
+        await Task.WhenAny(Task.WhenAll(Common.Job, Forward.Job, Dedup.Job, Chats.Job), Task.Delay(TimeSpan.FromSeconds(12)));
         await Task.WhenAny(DropConnection(), Task.Delay(TimeSpan.FromSeconds(3)));
         _oldForwarder.Dispose();
         _tray?.Dispose();
@@ -560,5 +564,10 @@ public sealed class NoTelegram : F.ITelegram, D.ITelegram
     public Task<Dictionary<long, int>> TopMessages(InputPeer[] peers) => throw No;
     public Task<ChatList> LoadChats() => throw No;
     public Task<long> SelfId() => throw No;
+    public Task<F.LoadedSubscriptions> LoadSubscriptions() => throw No;
+    public Task<DateTime?> JoinedGroup(long chatId) => throw No;
+    public Task<DialogFilterBase?[]> Filters() => throw No;
+    public Task SaveFilter(DialogFilterBase filter) => throw No;
+    public Task<bool> Premium() => throw No;
     public Task<byte[]?> Thumb(Message message) => throw No;
 }

@@ -208,7 +208,7 @@ public sealed class Tray : IDisposable
     /// <summary>Подсказка: чем занята каждая вкладка.</summary>
     private void Tip(Shell shell, TrayState state)
     {
-        var busy = new[] { shell.Common, shell.Forward, shell.Dedup }.Where(l => l.Running).ToList();
+        var busy = new[] { shell.Common, shell.Forward, shell.Dedup, shell.Chats }.Where(l => l.Running).ToList();
         var text = busy.Count > 0 ? string.Join("\n", busy.Select(l => Cut(l.Topic == Topic.Common ? l.Note : $"{l.Topic.Title()}: {l.Note}", 124 / busy.Count)))
             : state.Attention ? "Нужен вход в Telegram" : state.Found > 0 ? $"Дубли ждут просмотра: {state.Found}" : "Готово к работе";
         if (_icon.Text != text) _icon.Text = text;

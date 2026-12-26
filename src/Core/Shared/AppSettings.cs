@@ -24,6 +24,9 @@ public sealed class AppSettings
     /// <summary>Открыта вкладка «Дубликаты».</summary>
     public bool DedupTab { get; set; }
 
+    /// <summary>Папка Telegram, куда в прошлый раз добавляли подписки.</summary>
+    public string SubscriptionsFolder { get; set; } = "";
+
     public Forwarding.Settings Forward { get; set; } = new();
     public Dedup.Settings Dedup { get; set; } = new();
 

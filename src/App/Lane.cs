@@ -1,11 +1,11 @@
 namespace Hub.App;
 
 /// <summary>О чём запись в журнале и чья это работа.</summary>
-public enum Topic { Common, Forward, Dedup }
+public enum Topic { Common, Forward, Dedup, Chats }
 
 public static class Topics
 {
-    public static string Title(this Topic t) => t switch { Topic.Forward => "Пересылка", Topic.Dedup => "Дубликаты", _ => "Общее" };
+    public static string Title(this Topic t) => t switch { Topic.Forward => "Пересылка", Topic.Dedup => "Дубликаты", Topic.Chats => "Подписки", _ => "Общее" };
 }
 
 /// <summary>Работа одной вкладки: одно действие за раз и свой «Стоп». Вкладки работают одновременно, а подключение (Common) занимает обе.</summary>
@@ -17,12 +17,15 @@ public sealed class Lane(Shell shell, Topic topic) : F.IOutput, D.IOutput
     public Task Job { get; private set; } = Task.CompletedTask;
     public bool Running => _stop != null;
     /// <summary>Начать новое действие сейчас нельзя.</summary>
-    public bool Busy => Running || (topic == Topic.Common ? shell.Forward.Running || shell.Dedup.Running : shell.Common.Running);
+    public bool Busy => Running || (topic == Topic.Common ? shell.Forward.Running || shell.Dedup.Running || shell.Chats.Running : shell.Common.Running);
     /// <summary>Последнее сказанное, даже если в журнале оно ещё не показалось.</summary>
     public string LastLine { get; private set; } = "";
     /// <summary>Сделанная часть работы (0 — неизвестна) и строка состояния: их показывает значок в трее.</summary>
     public double Part { get; private set; }
     public string Note { get; private set; } = "";
+
+    /// <summary>Новая строка состояния; в потоке окна.</summary>
+    public event Action<string>? Noted;
 
     /// <summary>Запускает действие в фоне. done вызывается в потоке окна. false — занято, ничего не запущено.</summary>
     public bool Run(string name, Func<CancellationToken, Task> job, Action<bool>? done = null)
@@ -90,5 +93,6 @@ public sealed class Lane(Shell shell, Topic topic) : F.IOutput, D.IOutput
         if (!Running) return;
         (Part, Note) = (fraction ?? Part, text == "" ? Note : text);
         shell.Window.SetStatus(topic, fraction, text);
+        Noted?.Invoke(text);
     });
 }

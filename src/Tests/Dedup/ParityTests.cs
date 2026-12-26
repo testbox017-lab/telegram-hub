@@ -99,7 +99,7 @@ public sealed class ParityTests
     {
         var dir = Directory.CreateTempSubdirectory("db").FullName;
         File.Copy("fixtures/scan_python.db", Path.Combine(dir, "scan_-1001.db"));
-        var store = new Store(dir, 72);
+        var store = new Store(dir, 24 * 365 * 100);   // проверки в образце записаны в декабре 2026: со сроком 72 часа тест через три дня переставал проходить
         var expected = Files(Data.GetProperty("cases")[1].GetProperty("files"));
         var cache = store.Load(-1001);
         Assert.Equal((400, 600, 0), (cache.LastId, cache.Messages, cache.TextSince));
