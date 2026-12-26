@@ -25,7 +25,7 @@ public static class SubscriptionsDialog
         F.FolderInfo? Folder() => (folders.SelectedItem as ComboBoxItem)?.Tag as F.FolderInfo;
         bool IsNew() => (folders.SelectedItem as ComboBoxItem)?.Content as string == NewFolder && Folder() == null;
         List<F.Subscription> Shown() => data?.Recent(Periods[period.SelectedIndex].Days, DateTime.Now) ?? [];
-        bool Has(F.Subscription s) => Folder()?.Chats.Contains(s.Chat.Id) == true;
+        bool Has(F.Subscription s) => Folder()?.Has(s.Chat.Id) == true;
         List<SavedChat> Chosen() => [.. Shown().Where(s => !Has(s) && !off.Contains(s.Chat.Id)).Select(s => s.Chat)];
 
         void State()
@@ -54,7 +54,14 @@ public static class SubscriptionsDialog
                 DockPanel.SetDock(note, Dock.Right);
                 var title = Ui.Text(s.Chat.Name);
                 (title.TextTrimming, title.TextWrapping, title.ToolTip) = (TextTrimming.CharacterEllipsis, TextWrapping.NoWrap, s.Chat.Name);
-                var check = new CheckBox { Content = title, FontSize = 14, IsChecked = !Has(s) && !off.Contains(s.Chat.Id), IsEnabled = !Has(s) };
+                var content = Ui.Column(title);
+                if (data!.FoldersOf(s.Chat.Id) is { Count: > 0 } inside)
+                {
+                    var where = Ui.Text((inside.Count == 1 ? "в папке: " : "в папках: ") + string.Join(", ", inside), 12, brush: "AccentTextFillColorPrimaryBrush");
+                    (where.TextTrimming, where.TextWrapping, where.ToolTip) = (TextTrimming.CharacterEllipsis, TextWrapping.NoWrap, where.Text);
+                    content.Children.Add(where);
+                }
+                var check = new CheckBox { Content = content, FontSize = 14, IsChecked = !Has(s) && !off.Contains(s.Chat.Id), IsEnabled = !Has(s) };
                 check.Click += (_, _) =>
                 {
                     if (check.IsChecked == true) off.Remove(s.Chat.Id); else off.Add(s.Chat.Id);
@@ -115,8 +122,7 @@ public static class SubscriptionsDialog
             {
                 if (!ok) { State(); info.Text = lane.LastLine; return; }
                 var now = result!.Folder;
-                var known = data!.Folders;
-                data = data with { Folders = known.Any(f => f.Id == now.Id) ? [.. known.Select(f => f.Id == now.Id ? now : f)] : [.. known, now] };
+                data = data!.With(now);
                 shell.Cfg.SubscriptionsFolder = now.Title;
                 shell.Save();
                 name.Text = "";

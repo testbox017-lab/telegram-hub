@@ -124,6 +124,22 @@ public sealed class SubscriptionTests : EngineTest
     }
 
     [Fact]
+    public async Task Every_folder_of_a_chat_is_named()
+    {
+        Tg.Subs = [new(Channel(1), Now, false, Now)];
+        Tg.Folders.AddRange([Folder(2, "Чтение", Channel(1)), Folder(3, "Каналы"), Folder(4, "Новое"), Folder(5, "Работа")]);
+        // Во вторую канал попал по правилу; «Новое» показывает только непрочитанное, её состав не постоянный
+        Tg.List = new() { Chats = [Channel(1)], Folders = [new("Чтение", [Channel(1).Id]), new("Каналы", [Channel(1).Id]), new("Новое", [Channel(1).Id], true), new("Работа", [])] };
+        var e = New();
+        var r = await e.Subscriptions(None);
+        Assert.Equal(["Чтение", "Каналы"], r.FoldersOf(Channel(1).Id));
+        r = r.With((await e.AddToFolder(5, "Работа", [Channel(1)], None)).Folder).With((await e.AddToFolder(null, "Своя", [Channel(1)], None)).Folder);
+        Assert.Equal(["Чтение", "Каналы", "Работа", "Своя"], r.FoldersOf(Channel(1).Id));
+        r = r.With((await e.AddToFolder(3, "Каналы", [Channel(7)], None)).Folder);
+        Assert.Contains("Каналы", r.FoldersOf(Channel(1).Id));   // попавшее по правилу не забылось
+    }
+
+    [Fact]
     public async Task Saved_list_learns_about_the_folder()
     {
         var e = New();

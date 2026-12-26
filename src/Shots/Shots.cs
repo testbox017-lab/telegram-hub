@@ -113,7 +113,7 @@ internal static class Shots
         // Подписки: за сегодня, с уже добавленным и созданным самим
         F.Subscription Sub(int i, double hoursAgo, bool mine = false) => new(list.Chats[i + 1], DateTime.Today.AddHours(20 - hoursAgo).ToUniversalTime(), mine);
         var subs = new F.SubscriptionList([Sub(0, 1), Sub(1, 2.3), Sub(4, 3.1), Sub(2, 4.5), Sub(3, 5, true), Sub(5, 7.2), .. Enumerable.Range(6, 40).Select(i => Sub(i, 24 + i * 9))],
-            [new(2, "📚 Чтение", [list.Chats[3].Id]), new(3, "Большая папка", [])], 1);
+            [new(2, "📚 Чтение", [list.Chats[3].Id]), new(3, "Большая папка", [list.Chats[1].Id, list.Chats[3].Id, list.Chats[5].Id]), new(4, "Каналы", []) { ByRule = [.. list.Chats.Where(c => c.Kind == "канал").Select(c => c.Id)] }], 1);
         cfg.SubscriptionsFolder = "📚 Чтение";
         await Take(SubscriptionsDialog.Build(main, shell, subs), dir, prefix + "5-subscriptions");
         var many = SubscriptionsDialog.Build(main, shell, subs);

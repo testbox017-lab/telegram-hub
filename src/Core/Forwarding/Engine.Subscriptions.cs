@@ -23,8 +23,17 @@ public sealed record Subscription(SavedChat Chat, DateTime? Since, bool Mine, Da
 /// <summary>Папка Telegram и чаты, добавленные в неё явно.</summary>
 public sealed record FolderInfo(int Id, string Title, HashSet<long> Chats)
 {
+    /// <summary>Чаты, которые попали в папку сами, по её правилам: например, «все каналы».</summary>
+    public HashSet<long> ByRule { get; init; } = [];
+    public bool Has(long chat) => Chats.Contains(chat) || ByRule.Contains(chat);
+
     public static List<FolderInfo> From(IEnumerable<DialogFilterBase?> filters) =>
         [.. Engine.Real(filters).Select(f => new FolderInfo(f.ID, ChatList.FolderTitle(f), [.. Engine.Inside(f)]))];
+
+    /// <summary>То же вместе с чатами, попавшими по правилам. Папки «только непрочитанные» не в счёт: их состав меняется сам.</summary>
+    /// <param name="built">папки из того же ответа Telegram, в том же порядке</param>
+    public static List<FolderInfo> From(IEnumerable<DialogFilterBase?> filters, List<SavedFolder> built) =>
+        [.. From(filters).Select((f, i) => i < built.Count && built[i].Title == f.Title && !built[i].Unread ? f with { ByRule = [.. built[i].Chats.Except(f.Chats)] } : f)];
 }
 
 /// <summary>Ответ Telegram: список чатов, подписки и папки, всё за одну загрузку.</summary>
@@ -34,6 +43,15 @@ public sealed record LoadedSubscriptions(ChatList List, List<Subscription> Subsc
 public sealed record SubscriptionList(List<Subscription> Items, List<FolderInfo> Folders, int Unknown)
 {
     public const int MaxDays = 30;
+
+    /// <summary>Названия папок, где виден этот чат.</summary>
+    public List<string> FoldersOf(long chat) => [.. Folders.Where(f => f.Has(chat)).Select(f => f.Title)];
+
+    /// <summary>Папка изменилась или появилась новая.</summary>
+    public SubscriptionList With(FolderInfo now) => this with
+    {
+        Folders = Folders.Any(f => f.Id == now.Id) ? [.. Folders.Select(f => f.Id == now.Id ? now with { ByRule = f.ByRule } : f)] : [.. Folders, now],
+    };
 
     /// <summary>Вступления за последние дни по часам компьютера, новые сверху. 1 — только сегодня.</summary>
     public List<Subscription> Recent(int days, DateTime today) =>
@@ -58,6 +76,7 @@ public sealed partial class Engine
     {
         _out.Status("Загружаю из Telegram ваши каналы и группы…");
         var loaded = await Repeat(() => _tg.LoadSubscriptions().WaitAsync(TimeSpan.FromMinutes(10), ct), 2, ct);
+        var folders = FolderInfo.From(loaded.Filters, loaded.List.Folders);   // до Replace: он дописывает в папки прежние чаты
         Book.Replace(loaded.List);
         var items = loaded.Subscriptions;
         var from = DateTime.UtcNow.AddDays(-SubscriptionList.MaxDays - 1);
@@ -73,7 +92,7 @@ public sealed partial class Engine
             if (at == null) unknown++;
             else items[ask[n]] = s with { Since = at };
         }
-        return new(items, FolderInfo.From(loaded.Filters), unknown);
+        return new(items, folders, unknown);
     }
 
     /// <summary>Добавляет чаты в папку Telegram. Остальное содержимое и правила папки не меняются.</summary>
