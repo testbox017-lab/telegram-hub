@@ -3,6 +3,7 @@ namespace Hub.App;
 /// <summary>«Мои подписки»: куда вступили сегодня или недавно, и раскладка по папкам Telegram.</summary>
 public static class SubscriptionsDialog
 {
+    private const int MaxFound = 200;
     private const string PickFolder = "Выберите папку…", NewFolder = "Новая папка…";
     private static readonly (string Name, int Days)[] Periods = [("Сегодня", 1), ("Сегодня и вчера", 2), ("За 7 дней", 7), ("За 30 дней", F.SubscriptionList.MaxDays)];
 
@@ -14,6 +15,8 @@ public static class SubscriptionsDialog
         Window w = null!;
         var (data, lane, closed, filling) = (ready, shell.Chats, false, false);
         var off = new HashSet<long>();   // с чего человек снял отметку; созданное им самим не отмечаем сразу
+        var picked = new HashSet<long>();   // отмечено в поиске: там сами ничего не отмечаем
+        var search = new TextBox { ToolTip = "Ищет по названию среди всех ваших каналов и групп, за любое время" };
         var period = new ComboBox { MinWidth = 180, ItemsSource = Periods.Select(p => p.Name).ToList(), SelectedIndex = 0 };
         var folders = new ComboBox { MinWidth = 220 };
         var name = new TextBox { MaxLength = F.Engine.TitleLimit, MinWidth = 160, Margin = new(8, 0, 0, 0), ToolTip = $"Не длиннее {F.Engine.TitleLimit} знаков" };
@@ -24,14 +27,22 @@ public static class SubscriptionsDialog
 
         F.FolderInfo? Folder() => (folders.SelectedItem as ComboBoxItem)?.Tag as F.FolderInfo;
         bool IsNew() => (folders.SelectedItem as ComboBoxItem)?.Content as string == NewFolder && Folder() == null;
-        List<F.Subscription> Shown() => data?.Recent(Periods[period.SelectedIndex].Days, DateTime.Now) ?? [];
-        bool Has(F.Subscription s) => Folder()?.Chats.Contains(s.Chat.Id) == true;
-        List<SavedChat> Chosen() => [.. Shown().Where(s => !Has(s) && !off.Contains(s.Chat.Id)).Select(s => s.Chat)];
+        bool Searching() => search.Text.Trim() != "";
+        List<F.Subscription> Shown() => (Searching() ? data?.Find(search.Text, picked, MaxFound).Rows : data?.Recent(Periods[period.SelectedIndex].Days, DateTime.Now)) ?? [];
+        bool Ticked(F.Subscription s) => Searching() ? picked.Contains(s.Chat.Id) : !off.Contains(s.Chat.Id);
+        void Tick(F.Subscription s, bool on)
+        {
+            if (Searching() ? on : !on) (Searching() ? picked : off).Add(s.Chat.Id);
+            else (Searching() ? picked : off).Remove(s.Chat.Id);
+        }
+        bool Has(F.Subscription s) => Folder()?.Has(s.Chat.Id) == true;
+        List<SavedChat> Chosen() => [.. Shown().Where(s => !Has(s) && Ticked(s)).Select(s => s.Chat)];
 
         void State()
         {
             var (free, n) = (!lane.Running, Chosen().Count);
-            foreach (var c in (Control[])[period, folders, name, list, all, none]) c.IsEnabled = free && data != null;
+            foreach (var c in (Control[])[search, folders, name, list, all, none]) c.IsEnabled = free && data != null;
+            period.IsEnabled = free && data != null && !Searching();   // поиск идёт за любое время
             refresh.IsEnabled = free;
             name.Visibility = IsNew() ? Visibility.Visible : Visibility.Collapsed;
             add.IsEnabled = free && n > 0 && (Folder() != null || IsNew() && name.Text.Trim() != "");
@@ -49,20 +60,34 @@ public static class SubscriptionsDialog
             var shown = Shown();
             foreach (var s in shown)
             {
-                var at = s.Since!.Value.ToLocalTime();
-                var note = Ui.Small((Has(s) ? "уже в папке, " : s.Mine ? "создано вами, " : "") + $"{s.Chat.Kind}, " + (at.Date == DateTime.Today ? $"сегодня в {at:HH:mm}" : $"{at:dd.MM HH:mm}"));
+                var at = s.Since?.ToLocalTime();
+                var when = at is not { } t ? "" : t.Date == DateTime.Today ? $", сегодня в {t:HH:mm}" : t.Year == DateTime.Today.Year ? $", {t:dd.MM HH:mm}" : $", {t:dd.MM.yyyy}";
+                var note = Ui.Small((Has(s) ? "уже в папке, " : s.Mine ? "создано вами, " : "") + $"{s.Chat.Kind}{when}");
                 DockPanel.SetDock(note, Dock.Right);
                 var title = Ui.Text(s.Chat.Name);
                 (title.TextTrimming, title.TextWrapping, title.ToolTip) = (TextTrimming.CharacterEllipsis, TextWrapping.NoWrap, s.Chat.Name);
-                var check = new CheckBox { Content = title, FontSize = 14, IsChecked = !Has(s) && !off.Contains(s.Chat.Id), IsEnabled = !Has(s) };
+                var content = Ui.Column(title);
+                if (data!.FoldersOf(s.Chat.Id) is { Count: > 0 } inside)
+                {
+                    var where = Ui.Text((inside.Count == 1 ? "в папке: " : "в папках: ") + string.Join(", ", inside), 12, brush: "AccentTextFillColorPrimaryBrush");
+                    (where.TextTrimming, where.TextWrapping, where.ToolTip) = (TextTrimming.CharacterEllipsis, TextWrapping.NoWrap, where.Text);
+                    content.Children.Add(where);
+                }
+                var check = new CheckBox { Content = content, FontSize = 14, IsChecked = !Has(s) && Ticked(s), IsEnabled = !Has(s) };
                 check.Click += (_, _) =>
                 {
-                    if (check.IsChecked == true) off.Remove(s.Chat.Id); else off.Add(s.Chat.Id);
+                    Tick(s, check.IsChecked == true);
                     State();
                 };
                 list.Items.Add(new ListBoxItem { HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = new DockPanel { Children = { note.With(left: 12), check } } });
             }
-            if (data != null)
+            if (data != null && Searching())
+            {
+                var n = data.Find(search.Text, picked, MaxFound).Found;
+                info.Text = n == 0 ? $"Ничего не нашлось среди ваших каналов и групп, их всего {data.Items.Count}."
+                    : $"Нашлось: {n} из {data.Items.Count}." + (n > MaxFound ? $" Показаны первые {MaxFound}, уточните запрос." : " Отметьте нужные. Отмеченное останется вверху и при другом запросе.");
+            }
+            else if (data != null)
                 info.Text = (shown.Count == 0 ? "За это время вступлений не нашлось." : $"Нашлось: {shown.Count}.") + (data.Unknown > 0 ? $" Групп, где дату вступления узнать не удалось: {data.Unknown}." : "");
             State();
         }
@@ -115,11 +140,11 @@ public static class SubscriptionsDialog
             {
                 if (!ok) { State(); info.Text = lane.LastLine; return; }
                 var now = result!.Folder;
-                var known = data!.Folders;
-                data = data with { Folders = known.Any(f => f.Id == now.Id) ? [.. known.Select(f => f.Id == now.Id ? now : f)] : [.. known, now] };
+                data = data!.With(now);
                 shell.Cfg.SubscriptionsFolder = now.Title;
                 shell.Save();
                 name.Text = "";
+                picked.Clear();
                 Folders(now.Title);
                 Fill();
                 info.Text = $"Готово. В папку «{now.Title}» добавлено: {result.Added}." + (result.Missing > 0 ? $" Не добавилось: {result.Missing}." : "");
@@ -128,13 +153,14 @@ public static class SubscriptionsDialog
 
         void Check(bool on)
         {
-            foreach (var s in Shown()) if (on) off.Remove(s.Chat.Id); else off.Add(s.Chat.Id);
+            foreach (var s in Shown().Where(s => !Has(s))) Tick(s, on);
             Fill();
         }
 
         add = Ui.Button("Добавить в папку", Add, true);
         refresh = Ui.Button("Обновить", Load, tip: "Загрузить список из Telegram ещё раз");
         (all, none) = (Ui.Button("Выбрать все", () => Check(true)), Ui.Button("Снять все", () => Check(false)));
+        search.TextChanged += (_, _) => Fill();
         period.SelectionChanged += (_, _) => Fill();
         folders.SelectionChanged += (_, _) => { if (!filling) { Fill(); if (IsNew()) name.Focus(); } };
         name.TextChanged += (_, _) => State();
@@ -147,7 +173,7 @@ public static class SubscriptionsDialog
         var into = new StackPanel { Orientation = Orientation.Horizontal, Children = { Ui.Text("Папка Telegram").With(right: 10), folders, name } };
         var bottom = Ui.Column(info.With(top: 8, bottom: 10), into, warn.With(top: 8));
         var body = new DockPanel();
-        foreach (var (e, d) in ((FrameworkElement, Dock)[])[(top, Dock.Top), (bottom, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }
+        foreach (var (e, d) in ((FrameworkElement, Dock)[])[(Ui.Field("Поиск среди всех", search, 130).With(bottom: 10), Dock.Top), (top, Dock.Top), (bottom, Dock.Bottom)]) { DockPanel.SetDock(e, d); body.Children.Add(e); }
         body.Children.Add(list);
         w = Ui.Dialog(owner, "Мои подписки", 720, 600, body, add, Ui.Button("Закрыть", () => w.Close()));
         w.MinWidth = 640;

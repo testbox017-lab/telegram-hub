@@ -124,6 +124,35 @@ public sealed class SubscriptionTests : EngineTest
     }
 
     [Fact]
+    public void Search_looks_everywhere_and_keeps_ticked_in_sight()
+    {
+        Subscription Named(long id, string name, DateTime? since) => new(Channel(id) with { Name = name }, since, false);
+        var list = new SubscriptionList([Named(1, "Новости города", Now.AddYears(-3)), Named(2, "Городские НОВОСТИ", null), Named(3, "Книги", Now), Named(4, "Архив новостей", Now)], [], 0);
+        long[] Ids(string text, HashSet<long> ticked, int max = 10) => [.. list.Find(text, ticked, max).Rows.Select(s => s.Chat.RawId)];
+        Assert.Equal([2L, 1], Ids(" новости  город ", []));             // все слова, в любом порядке, без учёта регистра
+        Assert.Equal([3L, 4, 2, 1], Ids("новост", [Channel(3).Id]));    // отмеченное раньше остаётся вверху
+        Assert.Equal([4L], Ids("новост", [], 1));
+        Assert.Equal(3, list.Find("новост", new HashSet<long>(), 1).Found);
+        Assert.Empty(Ids("нет такого", []));
+    }
+
+    [Fact]
+    public async Task Every_folder_of_a_chat_is_named()
+    {
+        Tg.Subs = [new(Channel(1), Now, false, Now)];
+        Tg.Folders.AddRange([Folder(2, "Чтение", Channel(1)), Folder(3, "Каналы"), Folder(4, "Новое"), Folder(5, "Работа")]);
+        // Во вторую канал попал по правилу; «Новое» показывает только непрочитанное, её состав не постоянный
+        Tg.List = new() { Chats = [Channel(1)], Folders = [new("Чтение", [Channel(1).Id]), new("Каналы", [Channel(1).Id]), new("Новое", [Channel(1).Id], true), new("Работа", [])] };
+        var e = New();
+        var r = await e.Subscriptions(None);
+        Assert.Equal(["Чтение", "Каналы"], r.FoldersOf(Channel(1).Id));
+        r = r.With((await e.AddToFolder(5, "Работа", [Channel(1)], None)).Folder).With((await e.AddToFolder(null, "Своя", [Channel(1)], None)).Folder);
+        Assert.Equal(["Чтение", "Каналы", "Работа", "Своя"], r.FoldersOf(Channel(1).Id));
+        r = r.With((await e.AddToFolder(3, "Каналы", [Channel(7)], None)).Folder);
+        Assert.Contains("Каналы", r.FoldersOf(Channel(1).Id));   // попавшее по правилу не забылось
+    }
+
+    [Fact]
     public async Task Saved_list_learns_about_the_folder()
     {
         var e = New();
