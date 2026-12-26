@@ -69,13 +69,23 @@ public sealed class ChatList
             var ids = known.Where(k => pinned.Contains(k.C.Id) || include.Contains(k.C.Id)   // «всегда показывать» сильнее исключений
                                        || !exclude.Contains(k.C.Id) && f is DialogFilter df && Matches(df, k.D, k.I))
                 .Select(k => k.C.Id).OrderBy(id => pinned.IndexOf(id) is >= 0 and var i ? i : int.MaxValue).ToList();
-            list.Folders.Add(new(string.IsNullOrEmpty(f.Emoticon) ? f.Title.text : $"{f.Emoticon} {f.Title.text}", ids,
+            list.Folders.Add(new(FolderTitle(f), ids,
                 (f as DialogFilter)?.flags.HasFlag(DialogFilter.Flags.exclude_read) == true));
         }
         return list;
     }
 
-    private static SavedChat? Row(IPeerInfo? info) => info switch
+    public static string FolderTitle(DialogFilterBase f) => string.IsNullOrEmpty(f.Emoticon) ? f.Title.text : $"{f.Emoticon} {f.Title.text}";
+
+    /// <summary>Тот же список, где в папку добавлены чаты. Прежний не меняется: его может читать идущая пересылка.</summary>
+    public ChatList WithInFolder(string title, List<long> ids)
+    {
+        var folders = Folders.Select(f => f.Title == title ? f with { Chats = [.. f.Chats.Union(ids)] } : f).ToList();
+        if (folders.All(f => f.Title != title)) folders.Add(new(title, ids));
+        return new() { Saved = Saved, Chats = Chats, Folders = folders };
+    }
+
+    internal static SavedChat? Row(IPeerInfo? info) => info switch
     {
         Channel c => new(F.FullId(Hub.Forwarding.ChatKind.Channel, c.id), c.title, c.flags.HasFlag(Channel.Flags.broadcast) ? "канал" : "группа", c.id, c.access_hash),
         TL.Chat c when !c.flags.HasFlag(TL.Chat.Flags.deactivated) => new(-c.id, c.title, "группа", c.id, null),

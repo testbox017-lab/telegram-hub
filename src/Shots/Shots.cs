@@ -110,6 +110,20 @@ internal static class Shots
         await Take(SetupDialog.Build(main, new(), "", "", _ => { }), dir, prefix + "3-setup-empty");
         await Take(InputDialog.Build(main, "Вход в Telegram", "Код из Telegram", "", "Telegram прислал его в приложение на другом вашем устройстве.", false, null, _ => { }).Window, dir, prefix + "4-login");
         await Take(ChatPicker.Build(main, shell, shell.Forward, "Откуда пересылать", "", _ => { }), dir, prefix + "5-picker");
+        // Подписки: за сегодня, с уже добавленным и созданным самим
+        F.Subscription Sub(int i, double hoursAgo, bool mine = false) => new(list.Chats[i + 1], DateTime.Today.AddHours(20 - hoursAgo).ToUniversalTime(), mine);
+        var subs = new F.SubscriptionList([Sub(0, 1), Sub(1, 2.3), Sub(4, 3.1), Sub(2, 4.5), Sub(3, 5, true), Sub(5, 7.2), .. Enumerable.Range(6, 40).Select(i => Sub(i, 24 + i * 9))],
+            [new(2, "📚 Чтение", [list.Chats[3].Id]), new(3, "Большая папка", [])], 1);
+        cfg.SubscriptionsFolder = "📚 Чтение";
+        await Take(SubscriptionsDialog.Build(main, shell, subs), dir, prefix + "5-subscriptions");
+        var many = SubscriptionsDialog.Build(main, shell, subs);
+        many.Loaded += (_, _) =>
+        {
+            var boxes = Combos(many).ToList();
+            boxes[0].SelectedIndex = 3;
+            boxes[1].SelectedIndex = boxes[1].Items.Count - 1;
+        };
+        await Take(many, dir, prefix + "5-subscriptions-new");
         await Take(FolderDialog.Build(main, shell, () => { }), dir, prefix + "5-folder");
         await Take(ResendDialog.Build(main, shell.ForwardEngine.State.Resendable("1->10"), _ => { }), dir, prefix + "5-resend");
         await Take(SettingsDialog.BuildRoute(main, cfg.Forward.Routes[0], () => { }), dir, prefix + "5-route");
@@ -154,6 +168,15 @@ internal static class Shots
                 rows.Children.Add(Ui.Row(TrayArt.Samples.Select(s => s.At(9)).Concat(more).Select(s => new Image { Source = TrayArt.Picture(style, s, 9, size), Width = size, Height = size, Margin = new(6 + (48 - size) / 2, 3, 6 + (48 - size) / 2, 3) })));
         }
         return Ui.Dialog(owner, "Значки", 800, double.NaN, rows);
+    }
+
+    private static IEnumerable<ComboBox> Combos(DependencyObject o)
+    {
+        foreach (var c in LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>())
+        {
+            if (c is ComboBox box) yield return box;
+            else foreach (var inner in Combos(c)) yield return inner;
+        }
     }
 
     /// <summary>Настройки на странице с этим номером.</summary>

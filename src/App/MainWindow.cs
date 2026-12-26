@@ -10,7 +10,7 @@ public sealed class MainWindow : Window
     private readonly DedupPane _dedup;
     private readonly TextBlock _news = Ui.Text(""), _account = Ui.Text("", 14, brush: "TextFillColorSecondaryBrush");
     private readonly Border _newsCard;
-    private readonly Button _login, _update;
+    private readonly Button _login, _update, _chats;
     private readonly RadioButton _forwardTab, _dedupTab;
     private readonly UIElement _dot = Styles.Dot(), _forwardDot = Styles.Dot(), _dedupDot = Styles.Dot();
     private readonly (Border Badge, TextBlock Text) _found = Styles.Badge();
@@ -33,6 +33,8 @@ public sealed class MainWindow : Window
         _newsCard = Ui.Card(newsRow).With(bottom: 10);
         _newsCard.SetResourceReference(Border.BorderBrushProperty, "AccentFillColorDefaultBrush");
 
+        _chats = Ui.Button("Мои подписки…", () => SubscriptionsDialog.Show(this, _shell), tip: "Куда вы вступили сегодня или недавно. Отмеченное можно добавить в папку Telegram");
+
         // Шрифт строки заголовка задаёт Windows, поэтому крупное название — в самом окне
         var name = new StackPanel { Orientation = Orientation.Horizontal };
         var version = Ui.Text($"версия {Program.Version}", 14, brush: "TextFillColorSecondaryBrush");
@@ -40,7 +42,7 @@ public sealed class MainWindow : Window
         name.Children.Add(Ui.Text("Telegram", 24, true));
         name.Children.Add(version.With(left: 12, bottom: 4));
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var e in (UIElement[])[_dot, _account.With(left: 8, right: 16), _login.With(right: 8), Ui.Button("Настройки…", () => SettingsDialog.Show(this, _shell)).With()]) right.Children.Add(e);
+        foreach (var e in (UIElement[])[_dot, _account.With(left: 8, right: 16), _login.With(right: 8), _chats.With(right: 8), Ui.Button("Настройки…", () => SettingsDialog.Show(this, _shell)).With()]) right.Children.Add(e);
         var head = new DockPanel();
         DockPanel.SetDock(right, Dock.Right);
         head.Children.Add(right);
@@ -116,6 +118,7 @@ public sealed class MainWindow : Window
         _account.Text = ready ? "Вход выполнен" : _shell.Common.Running ? "Подключаюсь…" : "Вход не выполнен";
         _dot.Visibility = If(ready);
         _login.Visibility = If(!ready && !_shell.Common.Running);
+        _chats.Visibility = If(ready);
         _login.IsEnabled = !_shell.Common.Busy;
         _forwardDot.Visibility = If(_shell.Forward.Running);
         _dedupDot.Visibility = If(_shell.Dedup.Running);
@@ -126,7 +129,7 @@ public sealed class MainWindow : Window
         _news.Text = $"Есть новая версия {_shell.NewVersion?.Version}." + (_shell.UpdateWanted || cfg.AutoUpdate ? " Поставлю её, как только программа освободится." : "");
     }
 
-    private IEnumerable<Pane> Panes(Topic t) => t switch { Topic.Forward => [_forward], Topic.Dedup => [_dedup], _ => [_forward, _dedup] };
+    private IEnumerable<Pane> Panes(Topic t) => t switch { Topic.Forward => [_forward], Topic.Dedup => [_dedup], Topic.Chats => [], _ => [_forward, _dedup] };
 
     public void EndJob(Topic topic)
     {

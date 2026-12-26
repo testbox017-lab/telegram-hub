@@ -84,6 +84,25 @@ public sealed class FakeTelegram : ITelegram
     public int ListLoads;
     public Task<ChatList> LoadChats() { ListLoads++; return Task.FromResult(List); }
     public Task<long> SelfId() => Task.FromResult(777L);
+    public List<Subscription> Subs = [];
+    public Dictionary<long, DateTime?> Joined = [];
+    /// <summary>Папки на стороне Telegram. null — «Все чаты».</summary>
+    public List<DialogFilterBase?> Folders = [null];
+    public bool IsPremium;
+    public int FolderSaves;
+    /// <summary>Папка записана, но ответа ещё нет (номер записи с 1).</summary>
+    public Action<int>? AfterFolder;
+    public Task<LoadedSubscriptions> LoadSubscriptions() => Task.FromResult(new LoadedSubscriptions(List, [.. Subs], [.. Folders]));
+    public Task<DateTime?> JoinedGroup(long chatId) => Joined.TryGetValue(chatId, out var at) ? Task.FromResult(at) : throw Error("CHAT_ID_INVALID");
+    public Task<DialogFilterBase?[]> Filters() => Task.FromResult<DialogFilterBase?[]>([.. Folders]);
+    public Task SaveFilter(DialogFilterBase filter)
+    {
+        var at = Folders.FindIndex(f => f?.ID == filter.ID);
+        if (at < 0) Folders.Add(filter); else Folders[at] = filter;
+        AfterFolder?.Invoke(++FolderSaves);
+        return Task.CompletedTask;
+    }
+    public Task<bool> Premium() => Task.FromResult(IsPremium);
 
     public IEnumerable<int[]> Forwarded(Chat? to = null) => Sends.Where(s => s.Kind == "forward" && (to == null || s.To == to.RawId)).Select(s => s.Ids);
 }
