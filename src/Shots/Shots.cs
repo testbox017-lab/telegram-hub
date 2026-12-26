@@ -125,7 +125,7 @@ internal static class Shots
         };
         await Take(many, dir, prefix + "5-subscriptions-new");
         var find = SubscriptionsDialog.Build(main, shell, subs);
-        find.Loaded += (_, _) => Inside<TextBox>(find).First().Text = "ки";
+        find.Loaded += (_, _) => Inside<TextBox>(find).First().Text = "ро";
         await Take(find, dir, prefix + "5-subscriptions-search");
         await Take(FolderDialog.Build(main, shell, () => { }), dir, prefix + "5-folder");
         await Take(ResendDialog.Build(main, shell.ForwardEngine.State.Resendable("1->10"), _ => { }), dir, prefix + "5-resend");
