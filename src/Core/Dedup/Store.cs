@@ -247,6 +247,23 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
         return o;
     }
 
+    /// <summary>Отпечатки подписей этих сообщений. Кого нет в ответе, у того подпись неизвестна.</summary>
+    public Dictionary<int, string> Captions(long chat, IEnumerable<int> ids)
+    {
+        if (!Exists(chat)) return [];
+        using var con = Open(chat);
+        using var c = con.CreateCommand();
+        c.CommandText = "SELECT cap FROM files WHERE id=$1 AND w IS NOT NULL";
+        var id = c.Parameters.Add("$1", SqliteType.Integer);
+        var o = new Dictionary<int, string>();
+        foreach (var i in ids)
+        {
+            id.Value = i;
+            if (c.ExecuteScalar() is { } cap) o[i] = cap as string ?? "";   // DBNull: подписи нет
+        }
+        return o;
+    }
+
     /// <summary>Id всех записей по порядку и поправка на сообщения без записей: для выбора быстрого способа чтения.</summary>
     public (int[] Ids, double Factor) Index(long chat)
     {

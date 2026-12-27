@@ -215,6 +215,97 @@ public sealed class CheckTests : EngineTest
         Assert.Equal([1, 2, 6, 7, 10], Ids(Group).Order());
     }
 
+    private async Task<Review> CheckAndMark(bool parts = false, int maxGroups = 300)
+    {
+        await New().Check(Group, false, None);
+        Cfg.MaxGroups = maxGroups;
+        var review = New().ReviewReport(Group)!;
+        review.MarkTextSafe(parts);
+        New().SaveReview(review);
+        return review;
+    }
+
+    [Fact]
+    public async Task TextSafeKeepsEveryCaption()
+    {
+        // У оригинала подписи нет. «а» есть у 2, 3 и 5: останется самая ранняя. «б» одна, «в» человек решил оставить
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, "а", Photo(1)), Msg(3, "а", Photo(1)), Msg(4, "б", Photo(1)), Msg(5, " а ", Photo(1)), Msg(6, "в", Photo(1)), Msg(7, "в", Photo(1)),
+            Msg(8, media: Photo(2)), Msg(9, "а", Photo(2)));   // другое фото с той же подписью не в счёт
+        New().SaveKept(Group.Id, [7]);
+        var review = await CheckAndMark(maxGroups: 1);
+        Assert.Contains("не потеряв текст: 3 и ещё 0", Out.All);
+        Assert.Equal((3, 0), (review.ToDelete, review.TextSafe(false).Count));
+        Assert.Equal(3, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 4, 7, 8, 9], Ids(Group));
+    }
+
+    [Fact]
+    public async Task TextSafeTakesWholeAlbumsAndPartsSeparately()
+    {
+        // 6 и 7 повторяют альбом 5 с одной и той же новой подписью, 8 — со своей, 9 — только наполовину
+        Put(Group, Msg(1, "было", Photo(1), album: 5), Msg(2, media: Photo(2), album: 5), Msg(3, "стало", Photo(1), album: 6), Msg(4, media: Photo(2), album: 6),
+            Msg(5, "стало", Photo(1), album: 7), Msg(6, media: Photo(2), album: 7), Msg(7, "своё", Photo(1), album: 8), Msg(8, media: Photo(2), album: 8),
+            Msg(9, "ещё", Photo(1), album: 9), Msg(10, media: Photo(2), album: 9), Msg(11, media: Photo(9), album: 9));
+        // Окно вмещает одну группу, но отмечается весь отчёт
+        await CheckAndMark(maxGroups: 1);
+        Assert.Equal(2, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 3, 4, 7, 8, 9, 10, 11], Ids(Group));
+
+        await CheckAndMark(parts: true);
+        Assert.Equal(1, await New().DeleteReport(Group, Ask, None));   // без подписи только 10
+        Assert.Equal([1, 2, 3, 4, 7, 8, 9, 11], Ids(Group));
+    }
+
+    [Theory]
+    [InlineData("удалено")]
+    [InlineData("изменено")]
+    [InlineData("тоже отмечено")]
+    [InlineData("отмечено вручную")]
+    public async Task TextSafeIsVerifiedBeforeDeletion(string what)
+    {
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, "а", Photo(1)), Msg(3, "а", Photo(1)));
+        var review = await CheckAndMark();
+        Assert.Equal(["", "2"], Column(Report, "Текст останется в"));
+        if (what == "удалено") In(Group).RemoveAll(m => m.ID == 2);
+        if (what == "изменено") ((Message)In(Group).Single(m => m.ID == 2)).message = "другое";
+        if (what is "тоже отмечено" or "отмечено вручную")
+        {
+            review = New().ReviewReport(Group)!;   // обещание помнит и заново открытое окно
+            review.Groups[0].Items.Single(i => i.Id == 2).Delete = true;
+            if (what == "отмечено вручную") review.Groups[0].Items.Single(i => i.Id == 3).Delete = true;   // человек сам решил удалить обе
+            New().SaveReview(review);
+        }
+        Assert.Equal(what switch { "тоже отмечено" => 1, "отмечено вручную" => 2, _ => 0 }, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal(what != "отмечено вручную", Ids(Group).Contains(3));
+    }
+
+    [Fact]
+    public async Task MarkingPartsKeepsTheCopyThatHoldsTheText()
+    {
+        // 5 уходит под обещание, что «а» останется у 3: части альбомов не должны забрать 3
+        Put(Group, Msg(1, media: Photo(1)), Msg(3, "а", Photo(1), album: 6), Msg(4, media: Photo(8), album: 6), Msg(5, "а", Photo(1)), Msg(6, "а", Photo(1), album: 7), Msg(7, media: Photo(9), album: 7));
+        var review = await CheckAndMark();
+        review.MarkTextSafe(true);
+        New().SaveReview(review);
+        Assert.Equal(2, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 3, 4, 7], Ids(Group));
+    }
+
+    [Fact]
+    public async Task UnknownCaptionsAreReadBeforeDeciding()
+    {
+        // Записи прежней программы без подписей: 2 на самом деле со своей подписью, у 4 она такая же, как у оригинала
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, "своё", Photo(1)), Msg(3, "а", Photo(2)), Msg(4, "а", Photo(2)));
+        var old = new Cache { LastId = 4, Messages = 4 };
+        foreach (var (id, file) in ((int, long)[])[(1, 1), (2, 1), (3, 2), (4, 2)]) old.Files[id] = new(Kind.Photo, file, 5000, 0, "", T0, W: null);
+        new Store(Dir, 72).Save(Group.Id, old);
+        Assert.Empty(new Store(Dir, 72).Captions(Group.Id, [1, 2]));
+        var r = await New().Check(Group, false, None);
+        Assert.Equal((1, 1), (r.ToDelete, r.OwnCaption));
+        Assert.Equal(["", "да"], Column(Report, "Удалить"));
+        Assert.Equal("", new Store(Dir, 72).Captions(Group.Id, [1])[1]);
+    }
+
     [Fact]
     public async Task AlbumOutsideTheWindowIsMarkedWhole()
     {

@@ -46,13 +46,15 @@ public sealed partial class Engine
             return 0;
         }
         var origOf = new Dictionary<int, int>();
-        var originals = new HashSet<int>();
+        var (originals, textIn) = (new HashSet<int>(), new Dictionary<int, int>());
         foreach (var r in table.Rows)
         {
             var (dup, orig) = (table.Id(r, "ID дубля"), table.Id(r, "ID оригинала"));
             if (dup == 0 || orig == 0) continue;
             originals.Add(orig);
-            if (Table.IsYes(table.Get(r, "Удалить"))) origOf[dup] = orig;
+            if (!Table.IsYes(table.Get(r, "Удалить"))) continue;
+            origOf[dup] = orig;
+            if (table.Id(r, TextCol) is > 0 and var text) textIn[dup] = text;
         }
         var kept = LoadKept(chat.Id);
         var ids = origOf.Keys.Where(i => !originals.Contains(i) && !kept.Contains(i)).Order().ToList();   // оригиналы не трогаем никогда
@@ -60,6 +62,7 @@ public sealed partial class Engine
 
         var known = new Dictionary<int, MessageBase?>();
         ids = await Verify(chat, ids, origOf, known, ct);
+        ids = await KeepTexts(chat, ids, textIn, known, ct);
         if (ids.Count == 0) { Say("После сверки удалять нечего."); return 0; }
         var total = Store.Index(chat.Id).Ids.Length;
         return await DeleteIds(chat, ids, origOf, chat, known, total, ask, how, table, "ID дубля", ct);
@@ -86,6 +89,24 @@ public sealed partial class Engine
         Store.Uncheck(chat.Id, [.. differ.SelectMany(i => (int[])[i, origOf[i]])]);   // иначе проверка ещё несколько дней предлагала бы их снова
         Store.Forget(chat.Id, [.. need.Where(i => known[i] == null)]);   // чтобы следующая проверка выбрала новый оригинал
         return keep;
+    }
+
+    /// <summary>Отмеченное с условием «текст не пропадёт» уходит, только если такая же подпись и правда остаётся в группе.</summary>
+    private async Task<List<int>> KeepTexts(Chat chat, List<int> ids, Dictionary<int, int> textIn, Dictionary<int, MessageBase?> known, CancellationToken ct)
+    {
+        await Fetch(chat, ids.Where(textIn.ContainsKey).Select(i => textIn[i]), known, Store.Index(chat.Id), ct);
+        var leaving = ids.ToHashSet();
+        bool Safe(int id)
+        {
+            if (!textIn.TryGetValue(id, out var other)) return true;
+            var text = EntryOf(known[id])?.Caption ?? "";
+            return text == "" || !leaving.Contains(other) && EntryOf(known[other])?.Caption == text;
+        }
+        var lost = ids.Where(i => !Safe(i)).ToList();
+        if (lost.Count == 0) return ids;
+        Say($"  не удаляю {lost.Count}: такой же подписи в группе больше не останется.");
+        Store.Uncheck(chat.Id, [.. lost.SelectMany(i => (int[])[i, textIn[i]])]);
+        return [.. ids.Except(lost)];
     }
 
     // ---------------------------------------------------------------- что удалять нельзя

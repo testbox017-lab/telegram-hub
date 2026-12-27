@@ -58,6 +58,12 @@ internal static class Shots
         for (var i = 3; i < 700; i += 70) report.Rows.Add(["фото", $"{90000 + i}", "2026-12-23 18:05", "0,21", "0", $"{80000 + i}", group.Link(80000 + i), group.Link(90000 + i), "", D.Planned.PartOfAlbum, i == 3 ? "да" : ""]);
         report.Save(_ => { });
         var known = new D.Cache { LastId = 60000 };   // часть дублей со своей подписью лежит в альбомах
+        for (var i = 0; i < 700; i++)   // у части дублей такая же подпись остаётся у оригинала
+        {
+            var orig = 1000 + i / 3 * 10;
+            known.Files[orig] = new(D.Kind.Photo, orig, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "а");
+            known.Files[50000 + i] = new(D.Kind.Photo, orig, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, i % 7 != 3 ? "" : i % 2 == 0 ? "а" : "б");
+        }
         for (var i = 3; i < 700; i += 35) foreach (var id in (int[])[50000 + i, 90000 + i]) known.Files[id] = new(D.Kind.Photo, id, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "", i);
         new D.Store(data, 72).Save(group.Id, known);
         File.WriteAllText(Path.Combine(data, $"dups_keep_{group.Id}.json"), "[50010, 50017]");
