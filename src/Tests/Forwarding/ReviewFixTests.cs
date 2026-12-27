@@ -153,12 +153,12 @@ public sealed class ReviewFixTests : EngineTest
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => New().LearnMedia(Dst, stop.Token));
         var file = Path.Combine(Dir, "media_seen.json");
         var saved = new SeenMedia(file, _ => { });
-        Assert.InRange(saved.LearnedTo(Dst.RawId), 300, 400);
-        Assert.Equal(saved.LearnedTo(Dst.RawId), saved.For(Dst.RawId).Count);
+        Assert.InRange(saved.LearnedPart(Dst.RawId).To, 300, 400);
+        Assert.Equal(saved.LearnedPart(Dst.RawId).To, saved.For(Dst.RawId).Count(k => !k.Contains('#')));
         Tg.OnHistory = null;
         await New().LearnMedia(Dst, None);
         saved = new(file, _ => { });
-        Assert.Equal((0, 500), (saved.LearnedTo(Dst.RawId), saved.For(Dst.RawId).Count));
+        Assert.Equal(((0, 500), 500), (saved.LearnedPart(Dst.RawId), saved.For(Dst.RawId).Count(k => !k.Contains('#'))));
         Assert.Contains("продолжаю после сообщения", Out.All);
     }
 }

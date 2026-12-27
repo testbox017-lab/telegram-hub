@@ -5,10 +5,12 @@ namespace Hub.Forwarding;
 /// <summary>Пост: одно сообщение или целый альбом. Альбом всегда уходит одним запросом и поэтому остаётся альбомом.</summary>
 /// <param name="Edited">новый текст каждого сообщения при копировании с правкой; null — отправить как есть</param>
 /// <param name="ReplyTo">id в источнике, ответом на которое был пост</param>
-public sealed record Post(Message[] Msgs, (string Text, MessageEntity[] Entities)[]? Edited = null, List<string>? Keys = null, int? ReplyTo = null)
+public sealed record Post(Message[] Msgs, (string Text, MessageEntity[] Entities)[]? Edited = null, int? ReplyTo = null)
 {
     public int[] Ids { get; } = [.. Msgs.Select(m => m.id)];
     public int LastId => Ids[^1];
+    /// <summary>Приметы медиа вместе с подписями, какими они станут в получателе.</summary>
+    public IEnumerable<string> Marks => Msgs.SelectMany((m, i) => SeenMedia.Marks(m, Edited?[i].Text ?? m.message));
 }
 
 /// <summary>Итог порции. LastOk — последний ушедший id; Stop — почему дальше нельзя (null — порция пройдена вся).</summary>

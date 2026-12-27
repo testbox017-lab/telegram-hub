@@ -149,6 +149,24 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
         return o;
     }
 
+    /// <summary>Только файлы и подписи, для пересылки. null — группу ещё не проверяли.</summary>
+    public KnownFiles? Known(long chat)
+    {
+        if (!Exists(chat)) return null;
+        using var con = Open(chat);
+        try
+        {
+            var o = new KnownFiles { LastId = (int)Meta(con).GetValueOrDefault("last_id") };
+            using var c = con.CreateCommand();
+            c.CommandText = "SELECT kind, fid, cap, w IS NOT NULL FROM files WHERE fid IS NOT NULL";
+            using var r = c.ExecuteReader();
+            while (r.Read())
+                if (Kinds.Parse(r.GetString(0)) is { } kind) o.Add(kind, r.GetInt64(1), r.GetBoolean(3) ? r.IsDBNull(2) ? "" : r.GetString(2) : null);
+            return o;
+        }
+        catch (SqliteException e) { throw new BrokenFileException($"Не читается база {Path.GetFileName(PathOf(chat))}: {e.Message}"); }
+    }
+
     /// <summary>Записывает только изменения, одной транзакцией: либо всё, либо ничего.</summary>
     public void Save(long chat, Cache cache)
     {

@@ -67,7 +67,7 @@ public static class SettingsDialog
         var pause = Box(Num(f.BatchPause), 90);
         var chatPause = Box(Num(f.ChatPause), 90);
         var read = Check("Отмечать пересланное прочитанным", f.MarkRead);
-        var dups = Check("Не присылать одинаковые фото, видео и файлы", f.SkipDuplicates, "Запоминается всё, что уже отправлено в получателя.");
+        var dups = Check("Не присылать одинаковые фото, видео и файлы", f.SkipDuplicates, "Сверяется с тем, что уже есть в получателе, и со списком из «Дубликатов». Повтор с новой подписью и альбом, где есть новое, придут целиком.");
         var replies = Check("Сохранять ответы", f.KeepReplies, "Ответ на сообщение останется ответом и в получателе. Отправка идёт медленнее.");
         var portions = Ui.Column(Ui.Field("Сообщений в порции (10–100)", size), Ui.Field("Пауза между порциями, секунд", pause), Ui.Field("Пауза между чатами папки, секунд", chatPause),
             Ui.Small("Чем больше пауза, тем реже Telegram просит подождать.").With(bottom: 10), read, dups, replies);
