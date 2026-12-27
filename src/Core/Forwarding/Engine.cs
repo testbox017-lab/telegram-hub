@@ -27,6 +27,7 @@ public sealed partial class Engine
     public SeenMedia Seen { get; }
     public ReplyMap Replies { get; }
     public Outbox Outbox { get; }
+    private readonly Dedup.Store _scans;   // базы вкладки «Дубликаты», здесь только читаются
     /// <summary>Очередь запросов, общая с дубликатами.</summary>
     public Gate Gate { get => field ??= new(Delay); init; }
     /// <summary>Список чатов, общий с дубликатами.</summary>
@@ -48,6 +49,7 @@ public sealed partial class Engine
         State = new State(Path.Combine(dir, "state.json"));
         Seen = new SeenMedia(Path.Combine(dir, "media_seen.json"), Say);
         Replies = new ReplyMap(Path.Combine(dir, "reply_map.tsv"), log);
+        _scans = new Dedup.Store(dir, 0);
         Outbox = new Outbox(Path.Combine(dir, "outbox.json"));
         Book = new ChatBook(Path.Combine(dir, "chats_cache.json"));
     }

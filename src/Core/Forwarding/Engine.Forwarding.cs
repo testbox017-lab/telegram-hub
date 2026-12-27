@@ -57,9 +57,9 @@ public sealed partial class Engine
         .Where(r => r.reply_to_msg_id != 0 && r.reply_to_peer_id == null).Select(r => (int?)r.reply_to_msg_id).FirstOrDefault();
 
     /// <summary>Готовит пост к отправке; при копировании — с новым текстом. null — после правки ничего не осталось.</summary>
-    public static Post? MakePost(Message[] msgs, TextRules? rules, List<string>? keys = null, bool replies = false, Action<string>? log = null)
+    public static Post? MakePost(Message[] msgs, TextRules? rules, bool replies = false, Action<string>? log = null)
     {
-        var post = new Post(msgs, null, keys, replies ? ReplySource(msgs) : null);
+        var post = new Post(msgs, null, replies ? ReplySource(msgs) : null);
         if (rules?.Active() != true) return post;
         // Подпись добавляем к последнему сообщению с текстом (в альбоме текст обычно у одного фото)
         var signAt = Math.Max(0, Array.FindLastIndex(msgs, m => !string.IsNullOrEmpty(m.message)));
@@ -93,6 +93,7 @@ public sealed partial class Engine
         var lastId = State.LastId(key);
         var rules = ActiveRules;
         var seen = Cfg.SkipDuplicates ? Seen.For(dst.RawId) : null;
+        TargetMedia? known = null;
         var headerShown = false;
 
         void Header()
@@ -118,13 +119,12 @@ public sealed partial class Engine
         }
 
         var started = Environment.TickCount64;
-        int sent = 0, service = 0, guarded = 0, byDate = 0, byWords = 0, dups = 0, emptied = 0, batches = 0;
+        int sent = 0, service = 0, guarded = 0, byDate = 0, byWords = 0, dups = 0, recaptioned = 0, emptied = 0, batches = 0;
         var failed = new HashSet<int>();
         var kind = new Dictionary<int, string>();       // id → тип, для итога
         var sentTypes = new Dictionary<string, int>();
         var filtered = new Dictionary<string, int>();
         var pendingSkip = new List<(int Id, string Type)>();   // пропущено фильтром типов или как дубль, но ещё не записано
-        var runSeen = new HashSet<string>();            // медиа, уже поставленные в очередь в этом запуске
         var idMap = new Dictionary<int, int>();
         var readPos = lastId;
 
@@ -166,7 +166,7 @@ public sealed partial class Engine
                 var ok = p.Ids.Where(i => !bad.Contains(i)).ToList();
                 sent += ok.Count;
                 foreach (var i in ok) Add(sentTypes, kind.GetValueOrDefault(i, "other"));
-                if (seen != null && ok.Count > 0) seen.UnionWith(p.Keys ?? []);
+                if (seen != null && ok.Count > 0) seen.UnionWith(p.Marks);
             }
             failed.UnionWith(bad);
             if (bad.Count > 0) State.AddFailed(key, bad);
@@ -240,21 +240,32 @@ public sealed partial class Engine
                 if (flt.HasWords && !flt.TextOk(string.Join(" ", msgs.Select(m => m.message)))) { byWords++; lastDone = readPos; continue; }
 
                 var parts = new List<Message>();
-                var keys = new List<string>();
                 foreach (var m in msgs)
                 {
                     var t = MsgTypes.Of(m);
                     if (!flt.Types.Contains(t)) { Add(filtered, t); pendingSkip.Add((m.id, t)); continue; }
-                    var mk = seen != null ? SeenMedia.Keys(m) : [];
-                    if (seen != null && (SeenMedia.Has(seen, m, mk) || mk.Any(k => runSeen.Contains(k) || keys.Contains(k)))) { dups++; pendingSkip.Add((m.id, State.DupKind)); continue; }
                     kind[m.id] = t;
                     parts.Add(m);
-                    keys.AddRange(mk);
                 }
                 if (parts.Count == 0) { lastDone = readPos; continue; }
-                if (MakePost([.. parts], rules, keys, Cfg.KeepReplies, _log) is not { } post) { emptied++; lastDone = readPos; continue; }
                 // Свежий альбом (даже если пока пришла только его первая часть) ждёт следующей проверки
                 if (live && Album(all[^1]) != 0 && DateTime.UtcNow - all[^1].Date < FreshAlbum) { early = true; break; }
+                var again = false;   // всё уже есть, но подпись новая
+                if (seen != null)
+                {
+                    known ??= await MeetTarget(dst, seen, ct);
+                    // Альбом, где новое хоть что-то, уходит целиком: по частям его не собрать
+                    var news = parts.Select(m => known.Of(m, rules)).ToList();
+                    if (news.All(n => n == Novelty.Repeat))
+                    {
+                        dups += parts.Count;
+                        pendingSkip.AddRange(parts.Select(m => (m.id, State.DupKind)));
+                        lastDone = readPos;
+                        continue;
+                    }
+                    again = !news.Contains(Novelty.New);
+                }
+                if (MakePost([.. parts], rules, Cfg.KeepReplies, _log) is not { } post) { emptied++; lastDone = readPos; continue; }
                 var n = parts.Count;
                 if (limit is { } lim && sent + batchLen > 0 && sent + batchLen + n > lim) { early = true; break; }
                 if (batch.Count > 0 && batchLen + n > BatchSize)
@@ -264,7 +275,8 @@ public sealed partial class Engine
                 }
                 batch.Add(post);
                 batchLen += n;
-                runSeen.UnionWith(keys);
+                known?.Queue(post);
+                if (again) recaptioned++;
                 lastDone = readPos;
             }
             await Flush(batch);
@@ -303,6 +315,7 @@ public sealed partial class Engine
         Note(byWords, "пропущено постов по словам");
         if (filtered.Count > 0) Say($"  пропущено фильтром типов: {MsgTypes.Counts(filtered)}");
         Note(dups, "пропущено дублей (это медиа уже есть в получателе; если нет, выберите «Дослать пропущенные»)");
+        Note(recaptioned, "повторов с новой подписью (не пропускаются, чтобы не потерять текст)");
         Note(emptied, "пропущено текстовых, от которых после правки ничего не осталось");
         if (sentTypes.Count > 0) Say($"  {(dryRun ? "подходит" : "переслано")} по типам: {MsgTypes.Counts(sentTypes)}");
         if (dryRun) Say($"Пробный прогон закончен: было бы переслано {sent}, порций: {batches}.");
@@ -402,7 +415,7 @@ public sealed partial class Engine
             var n = 1;
             while (msgs[i].grouped_id != 0 && i + n < msgs.Count && msgs[i + n].grouped_id == msgs[i].grouped_id) n++;
             var part = msgs.GetRange(i, n).ToArray();
-            if (MakePost(part, rules, [.. part.SelectMany(SeenMedia.Keys)], Cfg.KeepReplies, _log) is { } p) posts.Add(p);
+            if (MakePost(part, rules, Cfg.KeepReplies, _log) is { } p) posts.Add(p);
             else Forget(part.Select(m => m.id));
             i += n;
         }
@@ -431,7 +444,7 @@ public sealed partial class Engine
             if (!res.Unknown) Outbox.Clear(key);
             if (Cfg.SkipDuplicates)
             {
-                Seen.For(dst.RawId).UnionWith(ok.SelectMany(p => p.Keys ?? []));
+                Seen.For(dst.RawId).UnionWith(ok.SelectMany(p => p.Marks));
                 Seen.Save();
             }
             if (Cfg.KeepReplies) Replies.Add(key, map.ToList());
@@ -448,26 +461,73 @@ public sealed partial class Engine
         Say($"Дослано: {done - failed}" + (failed > 0 ? $", не удалось: {failed} (остались в списке)." : "."));
     }
 
+    // ---------------------------------------------------------------- что уже есть в получателе
+
+    private const int CatchUp = 20_000;   // столько сообщений получателя дочитываем сами, это около двух минут
+    private readonly Dictionary<long, (DateTime At, long Size, Dedup.KnownFiles? Files)> _files = [];
+    private readonly HashSet<long> _warned = [];
+
+    /// <summary>База «Дубликатов» этого чата. Перечитывается, когда файл изменился.</summary>
+    private Dedup.KnownFiles? FilesOf(Chat dst)
+    {
+        var file = new FileInfo(_scans.PathOf(dst.Id));
+        if (!file.Exists) return null;
+        var (at, size) = (file.LastWriteTimeUtc, file.Length);
+        if (_files.TryGetValue(dst.Id, out var old) && (old.At, old.Size) == (at, size)) return old.Files;
+        _out.Status("Читаю список файлов получателя…");
+        var files = _scans.Known(dst.Id);
+        _files[dst.Id] = (at, size, files);
+        return files;
+    }
+
+    /// <summary>Сверка с получателем: база «Дубликатов» и то, что появилось после неё, откуда бы оно ни пришло.</summary>
+    private async Task<TargetMedia> MeetTarget(Chat dst, HashSet<string> seen, CancellationToken ct)
+    {
+        var files = FilesOf(dst);
+        var (from, at) = Seen.LearnedPart(dst.RawId);
+        var last = files?.LastId ?? 0;
+        var hole = at > 0 && last < from;   // «Проверить всё заново» ещё не дошла до прежнего места
+        if (last > at) (from, at) = (last, last);
+        var top = (await Call(() => _tg.History(dst.Peer, 0, default, 0, 1), ct)).FirstOrDefault()?.ID ?? 0;
+        var far = top - at > CatchUp && await Call(() => _tg.Count(dst.Peer), ct) > CatchUp;
+        if ((far || hole) && _warned.Add(dst.Id))
+            Say($"Получатель «{dst.Title}» просмотрен не весь, часть повторов может пройти. Проверьте его на вкладке «Дубликаты» или нажмите «Запомнить медиа получателя».");
+        if (!far && top > at) await Learn(dst, seen, from, at, top, ct);
+        return new(seen, files);
+    }
+
+    /// <summary>Читает получателя после at и до top и запоминает медиа с подписями. Возвращает, сколько сообщений просмотрено.</summary>
+    private async Task<int> Learn(Chat dst, HashSet<string> seen, int from, int at, int top, CancellationToken ct)
+    {
+        var n = 0;
+        try
+        {
+            await foreach (var m in History(dst.Peer, at, top, null, ct))
+            {
+                if (m is Message x) seen.UnionWith(SeenMedia.Marks(x, x.message));
+                at = m.ID;
+                if (++n % 500 == 0) _out.Status($"Просмотрено сообщений получателя: {n}");
+                if (n % 5000 == 0) Seen.SaveLearned(dst.RawId, from, at);
+            }
+        }
+        finally { Seen.SaveLearned(dst.RawId, from, at); }   // и при «Стоп»
+        return n;
+    }
+
     /// <summary>Запоминает медиа, которые уже есть в получателе, чтобы не присылать их повторно. Только чтение.</summary>
     public async Task LearnMedia(Chat dst, CancellationToken ct)
     {
         using var _ = Awake();
         Say($"Просматриваю историю «{dst.Title}» и запоминаю фото, видео и файлы…");
         var seen = Seen.For(dst.RawId);
-        var (before, n, at) = (seen.Count, 0, Seen.LearnedTo(dst.RawId));
-        if (at > 0) Say($"Прошлый просмотр прервался, продолжаю после сообщения #{at}.");
-        try
-        {
-            await foreach (var m in History(dst.Peer, at, int.MaxValue - 1, null, ct))
-            {
-                if (m is Message x) seen.UnionWith(SeenMedia.Keys(x));
-                at = m.ID;
-                if (++n % 500 == 0) _out.Status($"Просмотрено сообщений: {n}");
-                if (n % 5000 == 0) Seen.SaveLearned(dst.RawId, at);
-            }
-            at = 0;   // досмотрели: следующий просмотр начнётся с начала
-        }
-        finally { Seen.SaveLearned(dst.RawId, at); }   // и при «Стоп»
-        Say($"Готово: просмотрено {n}, запомнено новых медиа: {seen.Count - before}.");
+        var last = FilesOf(dst)?.LastId ?? 0;
+        var (from, at) = Seen.LearnedPart(dst.RawId);
+        if (last > at || last < from) (from, at) = (last, last);   // дальше известное из «Дубликатов» или между ними пробел
+        if (at > 0) Say($"Начало уже известно, продолжаю после сообщения #{at}.");
+        var before = seen.Count(IsFile);
+        var n = await Learn(dst, seen, from, at, int.MaxValue - 1, ct);
+        Say($"Готово: просмотрено {n}, запомнено новых медиа: {seen.Count(IsFile) - before}.");
+
+        static bool IsFile(string mark) => mark[0] is 'p' or 'd' && !mark.Contains('#');
     }
 }

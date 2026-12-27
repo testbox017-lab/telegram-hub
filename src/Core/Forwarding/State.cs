@@ -186,17 +186,35 @@ public sealed class SeenMedia(string path, Action<string> warn)
         return set;
     }
 
-    private const string Learned = "_learned";   // докуда дошёл прерванный просмотр получателей: «id:сообщение»
+    // Приметы с подписью: «ключ#» — подписи этого медиа в получателе известны, «ключ#отпечаток» — с такой подписью оно там есть
+    public static string CaptionsKnown(string key) => key + "#";
+    public static string Caption(string key, string hash) => $"{key}#{hash}";
 
-    public int LearnedTo(long dst) => Data().GetValueOrDefault(Learned)?.Where(x => x.StartsWith($"{dst}:")).Select(x => int.TryParse(x.AsSpan(x.IndexOf(':') + 1), out var id) ? id : 0).DefaultIfEmpty().Max() ?? 0;
-
-    /// <summary>Записывает и сам список, и место. 0 — просмотрено всё.</summary>
-    public void SaveLearned(long dst, int upto)
+    /// <summary>Всё, что запоминаем о медиа с такой подписью.</summary>
+    public static IEnumerable<string> Marks(TL.Message m, string? text)
     {
-        if (!Data().TryGetValue(Learned, out var all)) all = [];
+        var hash = Dedup.MessageInfo.CaptionHash(text);
+        foreach (var k in Keys(m))
+        {
+            yield return k;
+            yield return CaptionsKnown(k);
+            if (hash != "") yield return Caption(k, hash);
+        }
+    }
+
+    private const string Learned = "_learned";   // просмотренная часть получателей: «id:до» (с начала) или «id:до:после»
+
+    /// <summary>Какая часть получателя просмотрена пересылкой: сообщения после From и до To. То, что до From, есть в базе «Дубликатов».</summary>
+    public (int From, int To) LearnedPart(long dst) => (Data().GetValueOrDefault(Learned) ?? []).Select(x => x.Split(':'))
+        .Where(p => p.Length is 2 or 3 && p[0] == $"{dst}" && p.Skip(1).All(x => int.TryParse(x, out _)))
+        .Select(p => (From: p.Length == 3 ? int.Parse(p[2]) : 0, To: int.Parse(p[1]))).OrderBy(p => p.To).LastOrDefault();
+
+    /// <summary>Записывает и сам список, и просмотренную часть.</summary>
+    public void SaveLearned(long dst, int from, int to)
+    {
+        if (!Data().TryGetValue(Learned, out var all)) Data()[Learned] = all = [];
         all.RemoveWhere(x => x.StartsWith($"{dst}:"));
-        if (upto > 0) all.Add($"{dst}:{upto}");
-        if (all.Count > 0) Data()[Learned] = all; else Data().Remove(Learned);
+        all.Add(from == 0 ? $"{dst}:{to}" : $"{dst}:{to}:{from}");
         Save();
     }
 
