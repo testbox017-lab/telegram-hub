@@ -171,8 +171,8 @@ public static class ReviewDialog
                 MarkButton(name, () => items(groups()).Count, () => { foreach (var i in items(groups())) i.Delete = true; }, tip);
             return Marks(what, On("На странице", OnPage), On("На всех страницах", () => review.Groups));
         }
-        Button SafeButton(string name, bool parts, string tip) =>
-            MarkButton(name, () => review.TextSafe(parts).Count, () => review.MarkTextSafe(parts),
+        Button SafeButton(string name, Func<int> count, Action mark, string tip) =>
+            MarkButton(name, count, mark,
                 tip + "\nОтмечается во всём отчёте, даже то, чего в этом окне не видно. Перед удалением подписи сверяются ещё раз.");
 
         back = Ui.Button("← Назад", () => Go(-1));
@@ -185,8 +185,11 @@ public static class ReviewDialog
         if (!review.Similar) left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
         bar.Children.Add(review.Similar ? left : Ui.Column(left,
             Marks("Отметить, где текст не пропадёт:",
-                SafeButton("Дубли и целые альбомы", false, "Дубли со своей подписью, если точно такая же подпись есть у копии, которая останется."),
-                SafeButton("Части альбомов", true, "Повторившиеся части неполных альбомов, у которых подписи нет или такая же остаётся у другой копии.\nОт такого альбома останутся только неповторившиеся сообщения.")),
+                SafeButton("Дубли и целые альбомы", () => review.TextSafe(false).Count, () => review.MarkTextSafe(false), "Дубли со своей подписью, если точно такая же подпись есть у копии, которая останется."),
+                SafeButton("Части альбомов", () => review.TextSafe(true).Count, () => review.MarkTextSafe(true), "Повторившиеся части неполных альбомов, у которых подписи нет или такая же остаётся у другой копии.\nОт такого альбома останутся только неповторившиеся сообщения.")),
+            Marks("Отметить, где разница в ссылке:",
+                SafeButton("Текст тот же", () => review.LinkSafe(false).Count, () => review.MarkLinkSafe(false), "Подпись отличается от остающейся только ссылкой, @именем или пробелами. Ссылка из удалённой копии пропадёт."),
+                SafeButton("Одни ссылки без текста", () => review.LinkSafe(true).Count, () => review.MarkLinkSafe(true), "В подписи только ссылки и @имена. Они пропадут: если по ним вы находите первоисточник, не отмечайте.")),
             MarkRow("Отметить дубли со своей подписью:", review.Captions, "Дубли, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечается, только если он повторился целиком, и сразу весь: даже те его части, которые в это окно не поместились.\nСнимите отметку с любой его части, и невидимые тоже останутся."),
             MarkRow("Отметить части альбомов:", Parts, "Дубли из альбомов, которые повторились не целиком.\nПосле удаления от такого альбома останутся только неповторившиеся сообщения.")));
         var body = new DockPanel();

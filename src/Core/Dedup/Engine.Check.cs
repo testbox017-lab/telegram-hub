@@ -32,10 +32,48 @@ public sealed partial class Engine
         var r = (await CheckGroups(chat, full, ct)).Result;
         if (r.OwnCaption + r.InAlbum == 0 || ReviewReport(chat) is not { } review) return r;
         var (whole, parts) = (review.TextSafe(false).Count, review.TextSafe(true).Count);
-        if (whole + parts == 0) return r;
-        r.Lines.Add($"Из неотмеченных можно убрать, не потеряв текст: {whole} и ещё {parts} из неполных альбомов. Для этого нажмите «Посмотреть найденное».");
-        Say(r.Lines[^1]);
+        if (whole + parts > 0) r.Lines.Add($"Из неотмеченных можно убрать, не потеряв текст: {whole} и ещё {parts} из неполных альбомов. Для этого нажмите «Посмотреть найденное».");
+        var said = r.Lines.Count - (whole + parts > 0 ? 1 : 0);
+        if (await ReadCaptions(chat, review, ct)) review = ReviewReport(chat)!;
+        var (links, only) = (review.LinkSafe(false), review.LinkSafe(true));
+        if (links.Count + only.Count > 0) r.Lines.Add($"Подпись отличается только ссылкой, @именем или пробелами: {links.Count}. Подпись из одних ссылок и @имён: {only.Count}.");
+        foreach (var l in r.Lines.Skip(said)) Say(l);
+        await SayExamples(chat, links, "Отличаются только ссылкой", ct);
+        await SayExamples(chat, only, "Подпись из одних ссылок", ct);
         return r;
+    }
+
+    private const int CaptionsAtOnce = 2000;
+
+    /// <summary>В базе только отпечатки подписей. Чтобы сравнить их без ссылок, тексты нужно один раз прочитать. false — всё уже известно.</summary>
+    private async Task<bool> ReadCaptions(Chat chat, Review review, CancellationToken ct)
+    {
+        var need = review.UnknownTexts();
+        if (need.Count == 0) return false;
+        Say($"Читаю подписи, чтобы сравнить их без ссылок: {need.Count} (один раз, потом запомнится).");
+        var index = Store.Index(chat.Id);
+        foreach (var part in need.Chunk(CaptionsAtOnce))   // и при «Стоп» прочитанное не пропадает
+        {
+            var known = new Dictionary<int, MessageBase?>();
+            await Fetch(chat, part, known, index, ct);
+            Store.SaveNoLinks(chat.Id, known.Where(m => m.Value is Message)
+                .ToDictionary(m => m.Key, m => (MessageInfo.CaptionHash(TextOf(m.Value)), MessageInfo.CaptionWithoutLinks(TextOf(m.Value)))));
+        }
+        return true;
+    }
+
+    private static string TextOf(MessageBase? m) => (m as Message)?.message ?? "";
+
+    /// <summary>Несколько пар в журнал: по ним видно, стоит ли такое удалять.</summary>
+    private async Task SayExamples(Chat chat, IReadOnlyDictionary<int, int> safe, string what, CancellationToken ct)
+    {
+        if (safe.Count == 0) return;
+        var pairs = safe.OrderBy(p => p.Key).Where((_, i) => i % Math.Max(1, safe.Count / 3) == 0).Take(3).ToList();
+        var known = new Dictionary<int, MessageBase?>();
+        await Fetch(chat, pairs.SelectMany(p => (int[])[p.Key, p.Value]), known, Store.Index(chat.Id), ct);
+        string Show(int id) => MessageInfo.Cut(string.Join(' ', TextOf(known[id]).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), 120) is { Length: > 0 } t ? $"«{t}»" : "без подписи";
+        Say($"{what}, примеры:");
+        foreach (var (dup, stays) in pairs) Say($"  уйдёт {Show(dup)}, останется {Show(stays)}");
     }
 
     private async Task<(CheckResult Result, Cache Cache, List<List<int>> Groups)> CheckGroups(Chat chat, bool full, CancellationToken ct)

@@ -66,6 +66,8 @@ internal static class Shots
         }
         for (var i = 3; i < 700; i += 35) foreach (var id in (int[])[50000 + i, 90000 + i]) known.Files[id] = new(D.Kind.Photo, id, 1, 0, "", DateTime.UnixEpoch, 1, 1, 0, "", i);
         new D.Store(data, 72).Save(group.Id, known);
+        new D.Store(data, 72).SaveNoLinks(group.Id, Enumerable.Range(0, 700).Where(i => i % 7 == 3).SelectMany(i => ((int, string, string)[])[(1000 + i / 3 * 10, "а", "а"), (50000 + i, i % 2 == 0 ? "а" : "б", i % 4 == 1 ? "" : "а")])
+            .DistinctBy(x => x.Item1).ToDictionary(x => x.Item1, x => (x.Item2, x.Item3)));
         File.WriteAllText(Path.Combine(data, $"dups_keep_{group.Id}.json"), "[50010, 50017]");
         var alike = new D.Table(Path.Combine(data, $"similar_{group.Id}.csv"), "Группа", "ID сообщения", "Дата", "Размер, МБ", "Длительность, с", "Имя файла", "Ссылка", "Удалить");
         for (var i = 0; i < 50; i++) alike.Rows.Add([$"{i / 2 + 1}", $"{70000 + i}", "2026-12-20 09:12", "0,34", "0", "", group.Link(70000 + i), i % 2 == 1 ? D.Table.Auto : ""]);

@@ -135,6 +135,14 @@ public static partial class MessageInfo
     public static string CaptionHash(string? text) =>
         (text ?? "").Trim() is { Length: > 0 } t ? Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(t)))[..12] : "";
 
+    // Знаки ссылки перечислены: у [^…] без учёта регистра .NET вместе с «K» (знак кельвина) исключает и обычную k
+    [GeneratedRegex("""(?:https?://|tg://|www\.)[!#-;=?-{}~]+|(?<![\w@.])(?:[a-z0-9-]+\.)+[a-z]{2,}/[!#-;=?-{}~]*|(?<![\w.])@[a-z]\w{3,31}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Links();
+
+    /// <summary>Отпечаток подписи без ссылок, @имён и лишних пробелов. Пусто — кроме них в подписи ничего нет.</summary>
+    public static string CaptionWithoutLinks(string? text) =>
+        CaptionHash(string.Join(' ', Links().Replace(text ?? "", " ").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+
     /// <summary>Не больше n знаков, не разрезая эмодзи пополам.</summary>
     public static string Cut(string s, int n) => s.Length <= n ? s : string.Concat(s.EnumerateRunes().Take(n));
 }
