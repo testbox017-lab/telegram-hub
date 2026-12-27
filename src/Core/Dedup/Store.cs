@@ -83,6 +83,7 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
                     name TEXT, date TEXT, w INTEGER, h INTEGER, ph INTEGER, cap TEXT, gid INTEGER);
                 CREATE TABLE IF NOT EXISTS checked(id INTEGER PRIMARY KEY, t REAL);
                 CREATE TABLE IF NOT EXISTS guard(id INTEGER PRIMARY KEY, flags INTEGER, author INTEGER);
+                CREATE TABLE IF NOT EXISTS nolinks(id INTEGER PRIMARY KEY, cap TEXT, text TEXT);
                 """);
             return con;
         }
@@ -199,6 +200,7 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
         Many(con, t, "DELETE FROM files WHERE id=$1", ids, id => [id]);
         Many(con, t, "DELETE FROM checked WHERE id=$1", ids, id => [id]);
         Many(con, t, "DELETE FROM guard WHERE id=$1", ids, id => [id]);
+        Many(con, t, "DELETE FROM nolinks WHERE id=$1", ids, id => [id]);
         t.Commit();
     }
 
@@ -262,6 +264,28 @@ public sealed class Store(string dir, double recheckHours, Random? random = null
             if (c.ExecuteScalar() is { } cap) o[i] = cap as string ?? "";   // DBNull: подписи нет
         }
         return o;
+    }
+
+    /// <summary>Отпечатки подписей без ссылок и @имён. Рядом отпечаток самой подписи: она изменилась — запись устарела.</summary>
+    public Dictionary<int, (string Caption, string Text)> NoLinks(long chat)
+    {
+        if (!Exists(chat)) return [];
+        using var con = Open(chat);
+        using var c = con.CreateCommand();
+        c.CommandText = "SELECT id, cap, text FROM nolinks";
+        using var r = c.ExecuteReader();
+        var o = new Dictionary<int, (string, string)>();
+        while (r.Read()) o[r.GetInt32(0)] = (r.GetString(1), r.GetString(2));
+        return o;
+    }
+
+    public void SaveNoLinks(long chat, IReadOnlyDictionary<int, (string Caption, string Text)> texts)
+    {
+        if (!Exists(chat) || texts.Count == 0) return;
+        using var con = Open(chat);
+        using var t = con.BeginTransaction();
+        Many(con, t, "INSERT OR REPLACE INTO nolinks VALUES ($1, $2, $3)", texts, x => [x.Key, x.Value.Caption, x.Value.Text]);
+        t.Commit();
     }
 
     /// <summary>Id всех записей по порядку и поправка на сообщения без записей: для выбора быстрого способа чтения.</summary>

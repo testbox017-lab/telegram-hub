@@ -306,6 +306,76 @@ public sealed class CheckTests : EngineTest
         Assert.Equal("", new Store(Dir, 72).Captions(Group.Id, [1])[1]);
     }
 
+    [Theory]
+    [InlineData("Закат  https://example.com/a?b=1 ", "Закат")]
+    [InlineData("Закат\nt.me/kanal/5", "Закат @kanal_two")]
+    [InlineData("Закат www.example.com/x|вид", "Закат |вид")]
+    [InlineData("https://example.com/1 @kanal", "")]
+    public void LinksDoNotCount(string a, string b) => Assert.Equal(MessageInfo.CaptionWithoutLinks(b), MessageInfo.CaptionWithoutLinks(a));
+
+    [Theory]
+    [InlineData("Закат", "Рассвет")]
+    [InlineData("Закат", "закат")]
+    [InlineData("пишите на a@example.com", "пишите на b@example.com")]
+    [InlineData("версия 1.2", "версия 1.3")]
+    [InlineData("https://example.com/яхта", "https://example.com/")]
+    public void TextStillCounts(string a, string b) => Assert.NotEqual(MessageInfo.CaptionWithoutLinks(b), MessageInfo.CaptionWithoutLinks(a));
+
+    [Fact]
+    public async Task CaptionsThatDifferByLinkOnly()
+    {
+        // 2 и 3 отличаются ссылкой, 4 текстом, у 5 одна ссылка, альбом 7 повторяет альбом 6 с другой ссылкой
+        Put(Group, Msg(1, media: Photo(1)), Msg(2, "Закат @kanal_one", Photo(1)), Msg(3, "Закат https://example.com/3", Photo(1)), Msg(4, "Рассвет @kanal_one", Photo(1)), Msg(5, "https://example.com/5", Photo(1)),
+            Msg(6, "Море @kanal_one", Photo(2), album: 6), Msg(7, media: Photo(3), album: 6), Msg(8, "Море @kanal_two", Photo(2), album: 7), Msg(9, media: Photo(3), album: 7));
+        await New().Check(Group, false, None);
+        Assert.Contains("ссылкой, @именем или пробелами: 3. Подпись из одних ссылок и @имён: 1.", Out.All);
+        Assert.Contains("уйдёт «Закат https://example.com/3», останется «Закат @kanal_one»", Out.All);
+        Assert.Contains("уйдёт «https://example.com/5», останется без подписи", Out.All);
+
+        Out.Lines.Clear();
+        await New().Check(Group, false, None);
+        Assert.DoesNotContain("Читаю подписи", Out.All);   // тексты уже известны
+
+        Cfg.MaxGroups = 1;
+        var review = New().ReviewReport(Group)!;
+        Assert.Empty(review.TextSafe(false));
+        review.MarkLinkSafe(false);
+        New().SaveReview(review);
+        Assert.Equal(3, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 4, 5, 6, 7], Ids(Group));
+        review = New().ReviewReport(Group)!;
+        review.MarkLinkSafe(true);
+        New().SaveReview(review);
+        Assert.Equal(1, await New().DeleteReport(Group, Ask, None));
+        Assert.Equal([1, 2, 4, 6, 7], Ids(Group));
+    }
+
+    [Theory]
+    [InlineData("Закат @kanal_new", 1)]   // у остающейся изменилась только ссылка
+    [InlineData("Другое @kanal_one", 0)]
+    [InlineData("@kanal_one", 0)]
+    public async Task LinkOnlyDifferenceIsVerifiedBeforeDeletion(string edited, int deleted)
+    {
+        Put(Group, Msg(1, "Закат @kanal_one", Photo(1)), Msg(2, "Закат @kanal_two", Photo(1)));
+        await New().Check(Group, false, None);
+        var review = New().ReviewReport(Group)!;
+        review.MarkLinkSafe(false);
+        New().SaveReview(review);
+        New().SaveReview(New().ReviewReport(Group)!);   // открыли и сохранили ещё раз: условие не забылось
+        ((Message)In(Group)[0]).message = edited;
+        Assert.Equal(deleted, await New().DeleteReport(Group, Ask, None));
+    }
+
+    [Fact]
+    public async Task EditedCaptionIsReadAgain()
+    {
+        Put(Group, Msg(1, "Закат @kanal_one", Photo(1)), Msg(2, "Закат @kanal_two", Photo(1)));
+        await New().Check(Group, false, None);
+        ((Message)In(Group)[1]).message = "Рассвет @kanal_two";
+        await New().Check(Group, true, None);
+        Assert.Empty(New().ReviewReport(Group)!.LinkSafe(false));
+    }
+
     [Fact]
     public async Task AlbumOutsideTheWindowIsMarkedWhole()
     {

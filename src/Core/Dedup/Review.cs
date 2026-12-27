@@ -12,10 +12,12 @@ public sealed class ReviewItem(int id, string link, string info, string note, bo
     public string Note => note;
     /// <summary>Оригинал: его удалить нельзя.</summary>
     public bool Locked => locked;
-    /// <summary>Новая отметка человека забывает прежнее обещание сохранить текст: его даёт только <see cref="Review.MarkTextSafe"/>.</summary>
-    public bool Delete { get; set { field = value; TextIn = 0; } }
+    /// <summary>Новая отметка человека забывает прежнее обещание сохранить текст: его дают только <see cref="Review.MarkTextSafe"/> и <see cref="Review.MarkLinkSafe"/>.</summary>
+    public bool Delete { get; set { field = value; (TextIn, NoLinks) = (0, false); } }
     /// <summary>Сообщение, у которого останется такая же подпись. Перед удалением оно сверяется; 0 — отмечено без этого условия.</summary>
     internal int TextIn { get; set; }
+    /// <summary>Подписи сравнивались без ссылок и @имён.</summary>
+    internal bool NoLinks { get; set; }
     /// <summary>Защищено настройками «Что не удалять»: отметить нельзя, программа его всё равно пропустит.</summary>
     public bool Guarded { get; init; }
     /// <summary>Дубль отличается только подписью: его отмечают кнопки «со своей подписью».
@@ -44,7 +46,7 @@ public sealed class ReviewGroup(string title, List<ReviewItem> items)
 
 /// <summary>Найденное с картинками: точные дубли по отчёту или похожие фото. Отметки сохраняются в тот же отчёт.</summary>
 public sealed class Review(Chat chat, bool similar, Table table, List<ReviewGroup> groups, int hidden, List<ReviewItem> outside,
-    IReadOnlyDictionary<int, List<int>> copies, IReadOnlyDictionary<int, string> captions)
+    IReadOnlyDictionary<int, List<int>> copies, IReadOnlyDictionary<int, string> captions, IReadOnlyDictionary<int, string> texts)
 {
     private const int MaxTiles = 60;   // у одной ссылки или картинки бывают сотни копий
     private readonly HashSet<ReviewItem> _visible = [.. groups.SelectMany(g => similar ? g.Items : g.Items.Take(MaxTiles))];
@@ -74,19 +76,47 @@ public sealed class Review(Chat chat, bool similar, Table table, List<ReviewGrou
     /// <param name="parts">false — отдельные сообщения и альбомы, повторившиеся целиком; true — повторившиеся части остальных альбомов</param>
     public IReadOnlyDictionary<int, int> TextSafe(bool parts)
     {
-        var holders = All.Select(i => i.TextIn).ToHashSet();   // у них остаётся текст уже отмеченных
-        var free = All.Where(i => !i.Locked && !i.Delete && !i.Kept && !holders.Contains(i.Id)).ToList();
-        var units = parts ? free.Where(i => i.AlbumPart).Select(i => (int[])[i.Id])
-            : free.Where(i => i.OwnCaption && i.Album.Count == 0).Select(i => (int[])[i.Id])
-                .Concat(free.Where(i => i.Album.Count > 0).GroupBy(i => i.Album.Id).Where(g => g.Count() == g.First().Album.Count).Select(g => g.Select(i => i.Id).ToArray()));
-        return Match.TextSafe(copies, units, All.Where(i => i.Delete).Select(i => i.Id).ToHashSet(), captions);
+        return Match.TextSafe(copies, parts ? Free().Where(i => i.AlbumPart).Select(i => (int[])[i.Id]) : Whole(), Leaving(), captions);
+    }
+
+    /// <summary>То же, но подписи сравниваются без ссылок, @имён и пробелов. Только отдельные сообщения и альбомы, повторившиеся целиком.</summary>
+    /// <param name="only">false — кроме ссылок есть и текст, и он останется у другой копии; true — подпись из одних ссылок, пропадут именно они</param>
+    public IReadOnlyDictionary<int, int> LinkSafe(bool only) =>
+        Match.TextSafe(copies, Whole().Where(u => u.Any(i => captions.GetValueOrDefault(i, "") != "" && texts.GetValueOrDefault(i) == "") == only), Leaving(), texts);
+
+    /// <summary>Чьи подписи нужно прочитать, чтобы сравнить их без ссылок.</summary>
+    internal List<int> UnknownTexts()
+    {
+        var own = Whole().SelectMany(u => u).ToHashSet();
+        return [.. copies.Values.Where(c => c.Any(own.Contains)).SelectMany(c => c).Where(i => captions.GetValueOrDefault(i, "") != "" && !texts.ContainsKey(i)).Distinct().Order()];
+    }
+
+    private HashSet<int> Leaving() => [.. All.Where(i => i.Delete).Select(i => i.Id)];
+
+    /// <summary>Что ещё можно отметить: без оставленного человеком и без тех, у кого остаётся текст уже отмеченных.</summary>
+    private List<ReviewItem> Free()
+    {
+        var holders = All.Select(i => i.TextIn).ToHashSet();
+        return [.. All.Where(i => !i.Locked && !i.Delete && !i.Kept && !holders.Contains(i.Id))];
+    }
+
+    /// <summary>Дубли со своей подписью: отдельные сообщения и целые альбомы.</summary>
+    private List<int[]> Whole()
+    {
+        var free = Free();
+        return [.. free.Where(i => i.OwnCaption && i.Album.Count == 0).Select(i => (int[])[i.Id]),
+            .. free.Where(i => i.Album.Count > 0).GroupBy(i => i.Album.Id).Where(g => g.Count() == g.First().Album.Count).Select(g => g.Select(i => i.Id).ToArray())];
     }
 
     /// <summary>Отмечает всё из <see cref="TextSafe"/>, и то, чего в окне не видно.</summary>
-    public void MarkTextSafe(bool parts)
+    public void MarkTextSafe(bool parts) => Mark(TextSafe(parts), false);
+
+    /// <summary>Отмечает всё из <see cref="LinkSafe"/>.</summary>
+    public void MarkLinkSafe(bool only) => Mark(LinkSafe(only), true);
+
+    private void Mark(IReadOnlyDictionary<int, int> safe, bool noLinks)
     {
-        var safe = TextSafe(parts);
-        foreach (var i in All) if (safe.TryGetValue(i.Id, out var text)) (i.Delete, i.TextIn) = (true, text);
+        foreach (var i in All) if (safe.TryGetValue(i.Id, out var text)) (i.Delete, i.TextIn, i.NoLinks) = (true, text, noLinks);
     }
 
     /// <summary>Снимает отметку. Вместе с ней снимаются отметки у частей того же альбома, которых в окне не видно: иначе человек о них не узнает.</summary>
@@ -102,6 +132,8 @@ public sealed partial class Engine
 {
     /// <summary>Столбец отчёта: у какого сообщения останется текст удаляемого.</summary>
     private const string TextCol = "Текст останется в";
+    /// <summary>Столбец отчёта: подписи сравнивались без ссылок.</summary>
+    private const string NoLinksCol = "Без учёта ссылок";
 
     /// <summary>Точные дубли последнего отчёта. null — отчёта нет.</summary>
     public Review? ReviewReport(Chat chat)
@@ -127,7 +159,7 @@ public sealed partial class Engine
             var note = count > 0 ? "альбом повторился целиком, но со своей подписью" : reason == Planned.KeptByUser ? reason
                 : string.Join(", ", ((string[])[reason, own && part ? "часть альбома" : "", stays ? Planned.KeptByUser : ""]).Where(s => s != ""));
             return new(id, t.Get(r, "Ссылка на дубль"), Info(t, r), note, reason.StartsWith(Planned.Stays), r)
-                { Guarded = reason.StartsWith(Planned.Stays), Delete = Table.IsYes(t.Get(r, "Удалить")), TextIn = t.Id(r, TextCol), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
+                { Guarded = reason.StartsWith(Planned.Stays), Delete = Table.IsYes(t.Get(r, "Удалить")), TextIn = t.Id(r, TextCol), NoLinks = Table.IsYes(t.Get(r, NoLinksCol)), OwnCaption = count > 0 || own && !part && !stays, Album = count > 0 ? (gid, count) : default, AlbumPart = part && !stays, Kept = stays };
         }
         var groups = all.Take(fit).Select(g => new ReviewGroup($"{t.Get(g.First(), "Тип")}, копий: {g.Count() + 1}",
         [
@@ -137,7 +169,10 @@ public sealed partial class Engine
         // Не поместившиеся группы тоже нужны: в них уже отмеченное, части показанных альбомов и то, что убирается без потери текста
         var outside = all.Skip(fit).SelectMany(g => g).Select(Dup).Where(i => !i.Locked).ToList();
         var copies = all.ToDictionary(g => g.Key, g => g.Select(r => t.Id(r, "ID дубля")).Prepend(g.Key).ToList());
-        return new(chat, false, t, groups, all.Count - fit, outside, copies, Store.Captions(chat.Id, copies.Values.SelectMany(c => c)));
+        var captions = Store.Captions(chat.Id, copies.Values.SelectMany(c => c));
+        var known = Store.NoLinks(chat.Id);
+        var texts = captions.Where(c => c.Value == "" || known.TryGetValue(c.Key, out var k) && k.Caption == c.Value).ToDictionary(c => c.Key, c => c.Value == "" ? "" : known[c.Key].Text);
+        return new(chat, false, t, groups, all.Count - fit, outside, copies, captions, texts);
     }
 
     /// <summary>Похожие фото. null — их ещё не искали.</summary>
@@ -155,7 +190,7 @@ public sealed partial class Engine
                 return new ReviewItem(id, t.Get(r, "Ссылка"), Info(t, r), Planned.Stays + why, true, r) { Guarded = true };
             return new ReviewItem(id, t.Get(r, "Ссылка"), Info(t, r), auto ? "отметила программа" : "", false, r) { Delete = auto || Table.IsYes(t.Get(r, "Удалить")), Auto = auto };
         })])).ToList();
-        return new(chat, true, t, groups, 0, [], new Dictionary<int, List<int>>(), new Dictionary<int, string>());
+        return new(chat, true, t, groups, 0, [], new Dictionary<int, List<int>>(), new Dictionary<int, string>(), new Dictionary<int, string>());
     }
 
     private static string Info(Table t, List<string> r) => string.Join(", ", ((string[])[t.Get(r, "Дата"), t.Get(r, "Размер, МБ") is "" or "0,00" ? "" : t.Get(r, "Размер, МБ") + " МБ", t.Get(r, "Имя файла")]).Where(s => s != ""));
@@ -186,6 +221,7 @@ public sealed partial class Engine
             else if (was) kept.Add(i.Id);
             if (was != i.Delete) t.Set(i.Row, "Удалить", i.Delete ? Table.Yes : Table.No);
             if (t.Id(i.Row, TextCol) != i.TextIn) t.Set(i.Row, TextCol, i.TextIn == 0 ? "" : $"{i.TextIn}");
+            if (Table.IsYes(t.Get(i.Row, NoLinksCol)) != i.NoLinks) t.Set(i.Row, NoLinksCol, i.NoLinks ? Table.Yes : "");
         }
         SaveKept(id, kept);   // сначала запрет, потом отчёт: при сбое между ними лишнее не удалится
         t.Save(Say);
