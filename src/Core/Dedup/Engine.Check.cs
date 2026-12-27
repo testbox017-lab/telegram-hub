@@ -27,7 +27,16 @@ public sealed partial class Engine
     public Table? Report(long chat) => LoadNewest(ReportPath(chat));
 
     /// <summary>Ищет дубли и пишет отчёт. Ничего не удаляет.</summary>
-    public async Task<CheckResult> Check(Chat chat, bool full, CancellationToken ct) => (await CheckGroups(chat, full, ct)).Result;
+    public async Task<CheckResult> Check(Chat chat, bool full, CancellationToken ct)
+    {
+        var r = (await CheckGroups(chat, full, ct)).Result;
+        if (r.OwnCaption + r.InAlbum == 0 || ReviewReport(chat) is not { } review) return r;
+        var (whole, parts) = (review.TextSafe(false).Count, review.TextSafe(true).Count);
+        if (whole + parts == 0) return r;
+        r.Lines.Add($"Из неотмеченных можно убрать, не потеряв текст: {whole} и ещё {parts} из неполных альбомов. Для этого нажмите «Посмотреть найденное».");
+        Say(r.Lines[^1]);
+        return r;
+    }
 
     private async Task<(CheckResult Result, Cache Cache, List<List<int>> Groups)> CheckGroups(Chat chat, bool full, CancellationToken ct)
     {
@@ -57,6 +66,15 @@ public sealed partial class Engine
             Say($"Узнаю, какие дубли входят в альбомы: {fill.Count} (один раз, потом запомнится).");
             await Fetch(chat, fill, known, index, ct);
             Apply(files, fill, known);
+            groups = Groups();
+        }
+
+        // У записей прежней программы подпись бывает неизвестна: тогда не понять, потеряется ли текст
+        if (Cfg.CaptionCheck && groups.Where(g => g.Count > 1).SelectMany(g => g).Where(id => !files[id].IsFull).ToList() is { Count: > 0 } captions)
+        {
+            Say($"Узнаю подписи у дублей: {captions.Count} (один раз, потом запомнится).");
+            await Fetch(chat, captions, known, index, ct);
+            Apply(files, captions, known);
             groups = Groups();
         }
         store.Save(chat.Id, cache);

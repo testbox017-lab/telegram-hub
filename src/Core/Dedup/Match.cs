@@ -137,6 +137,36 @@ public static class Match
         }
     }
 
+    /// <summary>Какие сообщения можно удалить, не потеряв ни одной подписи: такая же подпись есть у копии того же файла, которая останется.</summary>
+    /// <param name="groups">группы копий: все сообщения, которые сейчас на месте, вместе с оригиналом</param>
+    /// <param name="units">что удаляется только вместе: отдельные сообщения и целые альбомы</param>
+    /// <param name="leaving">уже отмеченные к удалению: на их подписи рассчитывать нельзя</param>
+    /// <param name="captions">отпечатки подписей; у кого подпись неизвестна, того здесь нет</param>
+    /// <returns>сообщение → копия, у которой остаётся его текст</returns>
+    public static Dictionary<int, int> TextSafe(IReadOnlyDictionary<int, List<int>> groups, IEnumerable<IReadOnlyList<int>> units, IReadOnlySet<int> leaving, IReadOnlyDictionary<int, string> captions)
+    {
+        var groupOf = groups.SelectMany(g => g.Value.Select(id => (id, g.Key))).DistinctBy(x => x.id).ToDictionary(x => x.id, x => x.Key);
+        // В каждой группе: подпись → у кого она останется
+        var left = new Dictionary<(int Group, string Caption), SortedSet<int>>();
+        foreach (var (id, group) in groupOf)
+        {
+            if (leaving.Contains(id) || !captions.TryGetValue(id, out var c)) continue;
+            if (!left.TryGetValue((group, c), out var set)) left[(group, c)] = set = [];
+            set.Add(id);
+        }
+        // Без подписи терять нечего: хватит любой копии, поэтому помним оригинал
+        SortedSet<int>? Same(int id) => groupOf.TryGetValue(id, out var g) && captions.TryGetValue(id, out var c) ? left.GetValueOrDefault((g, c)) : null;
+        var o = new List<int>();
+        foreach (var unit in units.OrderByDescending(u => u.Max()))   // уходят более поздние, остаются более ранние
+        {
+            if (unit.Any(i => leaving.Contains(i) || Same(i) == null)) continue;
+            foreach (var i in unit) Same(i)!.Remove(i);
+            if (unit.All(i => captions[i] == "" || Same(i)!.Count > 0)) o.AddRange(unit);
+            else foreach (var i in unit) Same(i)!.Add(i);
+        }
+        return o.ToDictionary(i => i, i => captions[i] == "" ? groupOf[i] : Same(i)!.Min);
+    }
+
     // ---------------------------------------------------------------- дубли из другой группы
 
     private const int CrossTry = 3;   // сколько копий в источнике держать про запас: вдруг первую удалили

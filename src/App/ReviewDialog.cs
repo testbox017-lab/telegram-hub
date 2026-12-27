@@ -32,7 +32,7 @@ public static class ReviewDialog
         var visible = review.Groups.SelectMany(Shown).ToList();
         List<D.ReviewItem> Parts(IEnumerable<D.ReviewGroup> groups) => [.. groups.SelectMany(Shown).Where(i => i.AlbumPart && !i.Delete)];
         // Кнопки с числом: сколько ещё можно отметить
-        var marks = new List<(Button Button, string Name, Func<List<D.ReviewItem>> Items)>();
+        var marks = new List<(Button Button, string Name, Func<int> Count)>();
         string Left()
         {
             var kept = visible.Count(i => i.Kept && !i.Delete);
@@ -42,7 +42,11 @@ public static class ReviewDialog
         {
             var unseen = review.UnseenToDelete;
             info.Text = $"Отмечено к удалению: {review.ToDelete}" + (unseen > 0 ? $", из них в этом окне не видно: {unseen}" : "") + (review.Hidden > 0 ? $". Ещё групп: {review.Hidden}, они здесь не показаны" : "") + Left();
-            foreach (var (b, name, items) in marks) (b.Content, b.IsEnabled) = ($"{name} ({items().Count})", items().Count > 0);
+            foreach (var (b, name, count) in marks)
+            {
+                var n = count();
+                (b.Content, b.IsEnabled) = ($"{name} ({n})", n > 0);
+            }
         }
 
         void Fill()
@@ -80,7 +84,7 @@ public static class ReviewDialog
                 if (on) i.Delete = true; else review.Unmark(i);
                 (check.IsChecked, changed) = (on, true);
                 Frame();
-                Count();
+                w.Dispatcher.BeginInvoke(Count, System.Windows.Threading.DispatcherPriority.Background);   // в большом отчёте счёт заметен: сначала рамка
             }
             check.Click += (_, _) => Set(check.IsChecked == true);
             if (!i.Locked)
@@ -140,27 +144,36 @@ public static class ReviewDialog
             Fill();
         }
 
-        Button MarkButton(string name, Func<List<D.ReviewItem>> items, string tip)
+        Button MarkButton(string name, Func<int> count, Action mark, string tip)
         {
             var b = Ui.Button("", () =>
             {
-                foreach (var i in items()) i.Delete = true;
+                mark();
                 changed = true;
                 var at = scroll.VerticalOffset;
                 Fill();
                 scroll.ScrollToVerticalOffset(at);
             }, tip: tip);
             ToolTipService.SetShowOnDisabled(b, true);
-            marks.Add((b, name, items));
+            marks.Add((b, name, count));
             return b;
         }
-        // Подпись и две кнопки: на странице и на всех страницах
-        WrapPanel MarkRow(string what, Func<IEnumerable<D.ReviewGroup>, List<D.ReviewItem>> items, string tip)
+        // Подпись и две кнопки
+        WrapPanel Marks(string what, Button first, Button second)
         {
             var text = Ui.Text(what).With(right: 10, bottom: 8);
             text.Width = 270;
-            return Ui.Row(text, MarkButton("На странице", () => items(OnPage()), tip), MarkButton("На всех страницах", () => items(review.Groups), tip));
+            return Ui.Row(text, first, second);
         }
+        WrapPanel MarkRow(string what, Func<IEnumerable<D.ReviewGroup>, List<D.ReviewItem>> items, string tip)
+        {
+            Button On(string name, Func<IEnumerable<D.ReviewGroup>> groups) =>
+                MarkButton(name, () => items(groups()).Count, () => { foreach (var i in items(groups())) i.Delete = true; }, tip);
+            return Marks(what, On("На странице", OnPage), On("На всех страницах", () => review.Groups));
+        }
+        Button SafeButton(string name, bool parts, string tip) =>
+            MarkButton(name, () => review.TextSafe(parts).Count, () => review.MarkTextSafe(parts),
+                tip + "\nОтмечается во всём отчёте, даже то, чего в этом окне не видно. Перед удалением подписи сверяются ещё раз.");
 
         back = Ui.Button("← Назад", () => Go(-1));
         next = Ui.Button("Дальше →", () => Go(1));
@@ -171,6 +184,9 @@ public static class ReviewDialog
         var left = Ui.Row(back, next, where.With(right: 16, bottom: 8), Ui.Button("Снять отметки на странице", () => Mark(false)));
         if (!review.Similar) left.Children.Add(Ui.Button("Отметить всё на странице", () => Mark(true), tip: "Кроме сообщений со своей подписью и частей альбомов"));
         bar.Children.Add(review.Similar ? left : Ui.Column(left,
+            Marks("Отметить, где текст не пропадёт:",
+                SafeButton("Дубли и целые альбомы", false, "Дубли со своей подписью, если точно такая же подпись есть у копии, которая останется."),
+                SafeButton("Части альбомов", true, "Повторившиеся части неполных альбомов, у которых подписи нет или такая же остаётся у другой копии.\nОт такого альбома останутся только неповторившиеся сообщения.")),
             MarkRow("Отметить дубли со своей подписью:", review.Captions, "Дубли, которые отличаются только подписью. Их текст удалится вместе с ними.\nАльбом отмечается, только если он повторился целиком, и сразу весь: даже те его части, которые в это окно не поместились.\nСнимите отметку с любой его части, и невидимые тоже останутся."),
             MarkRow("Отметить части альбомов:", Parts, "Дубли из альбомов, которые повторились не целиком.\nПосле удаления от такого альбома останутся только неповторившиеся сообщения.")));
         var body = new DockPanel();
